@@ -1,4 +1,4 @@
-// Steadwell v461 — 2026-11-15
+// Steadwell v467 — 2026-11-23
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -5003,36 +5003,148 @@ const LANDING_FAQ = [
 ];
 
 // Two free tools that work without an account. Shown high on the homepage so a visitor can try Steadwell before signing up.
-function FreeToolsSection() {
-  const tools = [
-    { key: "forecast", href: "/home-replacement-forecast", title: "Home replacement forecast",
-      text: "Enter the ages of your roof, heating and cooling and appliances to see what may need replacing in the next 5 years, and about what it costs.",
-      cta: "Try the forecast",
-      icon: <><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></> },
-    { key: "estimator", href: "/home-projects#estimate", title: "Project cost and return estimator",
-      text: "Pick a renovation project to see the typical cost range with a contractor or DIY, and the share usually recovered at resale.",
-      cta: "Try the estimator",
-      icon: <><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/></> },
-  ];
+// Homepage example of the before / during / after photo review (Plus and Pro). Nothing here calls the AI:
+// the scenes are illustrations and the numbers come from the real ROI engine with an example spend and an example
+// photo adjustment. To use real project photos later, fill PHOTO_REVIEW_PHOTOS with three image URLs
+// ({ before, during, after }); the illustrations are then replaced and the "Illustration" caption becomes "Example project".
+const PHOTO_REVIEW_PHOTOS = null;
+const PHOTO_REVIEW_EXAMPLE = { category: "kitchen", scope: "minor", spend: 28000, low: 1.05, high: 1.12 };
+
+function ReviewScene({ stage }) {
+  const doors = [14, 48, 82, 116];
+  const style = (i) => {
+    if (stage === "after") return { fill: "#2F5D4C", stroke: "#1F3D32", pull: "#C9A24A" };
+    if (stage === "during" && i % 2 === 0) return { fill: "#E7E1D4", stroke: "#B9B2A3", pull: null };
+    return { fill: "#A07F5F", stroke: "#6E5640", pull: "#7A7168" };
+  };
+  const door = (x, y, h, i, key) => {
+    const s = style(i);
+    return (
+      <g key={key}>
+        <rect x={x} y={y} width={30} height={h} rx={1.5} fill={s.fill} stroke={s.stroke} strokeWidth={1}/>
+        <rect x={x + 4} y={y + 4} width={22} height={h - 8} rx={1} fill="none" stroke={s.stroke} strokeWidth={.7} opacity={.7}/>
+        {s.pull && (stage === "after"
+          ? <rect x={x + 12} y={y + (y < 60 ? h - 9 : 5)} width={6} height={1.8} rx={.9} fill={s.pull}/>
+          : <circle cx={x + (i % 2 === 0 ? 26 : 4)} cy={y + (y < 60 ? h - 6 : 6)} r={1.6} fill={s.pull}/>)}
+        {stage === "during" && i % 2 === 1 && <rect x={x + 2} y={y + 2} width={26} height={3} fill="#9CC3D5" opacity={.85}/>}
+      </g>
+    );
+  };
   return (
-    <section id="free-tools" style={{padding:"clamp(48px,7vw,84px) 0 clamp(8px,2vw,24px)"}}>
+    <svg viewBox="0 0 160 120" width="100%" style={{display:"block"}} role="img" aria-label={`Kitchen cabinets, ${stage}`}>
+      <rect width={160} height={120} fill="#EFE7D6"/>
+      <rect x={8} y={48} width={144} height={14} fill="#F7F3EA"/>
+      {[24, 40, 56, 72, 88, 104, 120, 136].map(x => <line key={x} x1={x} y1={48} x2={x} y2={62} stroke="#E0D8C6" strokeWidth={.6}/>)}
+      <line x1={8} y1={55} x2={152} y2={55} stroke="#E0D8C6" strokeWidth={.6}/>
+      {doors.map((x, i) => door(x, 12, 34, i, "u" + i))}
+      <rect x={8} y={62} width={144} height={8} rx={1} fill={stage === "after" ? "#E4DCCB" : "#CFC5B1"} stroke="#B9AF9A" strokeWidth={.6}/>
+      {doors.map((x, i) => door(x, 72, 36, i, "l" + i))}
+      <rect x={8} y={108} width={144} height={12} fill="#D5CBB8"/>
+      {stage === "during" && <polygon points="96,62 150,62 152,70 92,70" fill="#CFE0EA" opacity={.9}/>}
+    </svg>
+  );
+}
+
+function PhotoReviewExample() {
+  const { roiData } = useProjectROIData();
+  const ex = PHOTO_REVIEW_EXAMPLE;
+  const cat = roiData?.categories?.[ex.category];
+  if (!cat || !cat.scopes?.some(s => s.key === ex.scope)) return null;
+  const base = computeProjectROI(roiData.categories, ex.category, ex.spend, false, ex.scope);
+  const adjLo = computeProjectROI(roiData.categories, ex.category, ex.spend, false, ex.scope, 1.0, { aiMultiplier: ex.low });
+  const adjHi = computeProjectROI(roiData.categories, ex.category, ex.spend, false, ex.scope, 1.0, { aiMultiplier: ex.high });
+  if (!base || !adjLo || !adjHi) return null;
+  const stages = [
+    { key: "before", label: "Before", score: 2, word: "Dated", text: "Worn brown cabinet doors, dull knobs." },
+    { key: "during", label: "During", score: 0, word: "In progress", text: "Doors primed, hardware off." },
+    { key: "after", label: "After", score: 4, word: "Updated", text: "New pine-painted doors, brass pulls." },
+  ];
+  const dots = (n) => [1, 2, 3, 4, 5].map(i => <span key={i} style={{width:8,height:8,borderRadius:"50%",background:i <= n ? "#234A3D" : "#E6DECF",display:"inline-block"}}/>);
+  const real = !!PHOTO_REVIEW_PHOTOS;
+  return (
+    <div style={{maxWidth:820,margin:"clamp(24px,4vw,36px) auto 0",background:"#fff",border:"1px solid #E6DECF",borderRadius:20,padding:"clamp(18px,3.5vw,30px)",textAlign:"left"}}>
+      <div style={{display:"flex",flexWrap:"wrap",alignItems:"baseline",justifyContent:"space-between",gap:"6px 16px",marginBottom:6}}>
+        <h3 style={{fontFamily:"'Fraunces',serif",fontWeight:500,fontSize:"clamp(1.3rem,3vw,1.6rem)",color:"#234A3D",lineHeight:1.2,margin:0,letterSpacing:"-.01em"}}>Then add photos. The estimate gets sharper.</h3>
+        <span style={{fontSize:".74rem",fontWeight:700,color:"#8A8178"}}>On Plus and Pro</span>
+      </div>
+      <p style={{fontSize:".95rem",color:"#5E574F",lineHeight:1.6,margin:"0 0 18px",maxWidth:"40rem"}}>The national figure assumes a typical job. Steadwell compares your before, during and after photos with that assumption and shows how much your result moves it. You decide whether to use it.</p>
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:"clamp(6px,1.6vw,12px)",marginBottom:6}}>
+        {stages.map(s => (
+          <div key={s.key}>
+            <div style={{position:"relative",borderRadius:10,overflow:"hidden",border:"1px solid #E6DECF"}}>
+              {real ? <img src={PHOTO_REVIEW_PHOTOS[s.key]} alt={`${s.label} photo of the project`} loading="lazy" style={{display:"block",width:"100%",aspectRatio:"4/3",objectFit:"cover"}}/> : <ReviewScene stage={s.key}/>}
+              <span style={{position:"absolute",left:6,bottom:6,background:"rgba(0,0,0,.6)",color:"#fff",fontSize:".7rem",fontWeight:700,padding:"2px 8px",borderRadius:5}}>{s.label}</span>
+            </div>
+            <div style={{marginTop:8,display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+              {s.score > 0 && <span aria-label={`${s.score} of 5`} style={{display:"inline-flex",gap:3}}>{dots(s.score)}</span>}
+              <span style={{fontSize:".78rem",fontWeight:700,color:"#2A2723"}}>{s.word}</span>
+            </div>
+            <div style={{fontSize:".76rem",color:"#6E665D",lineHeight:1.4,marginTop:2}}>{s.text}</div>
+          </div>
+        ))}
+      </div>
+      <p style={{fontSize:".7rem",color:"#8A8178",margin:"0 0 16px"}}>{real ? "Example project." : "Illustrations of an example project. Your own photos produce your own result."}</p>
+
+      <ul style={{listStyle:"none",margin:"0 0 16px",padding:0,display:"flex",flexDirection:"column",gap:6}}>
+        <li style={{display:"flex",gap:10,fontSize:".86rem",lineHeight:1.45,color:"#2A2723"}}><span aria-hidden="true" style={{fontWeight:700,color:"#2F7A55",width:14,flexShrink:0}}>↑</span><span><b>Cabinet doors.</b> Worn brown finish → new painted pine fronts</span></li>
+        <li style={{display:"flex",gap:10,fontSize:".86rem",lineHeight:1.45,color:"#2A2723"}}><span aria-hidden="true" style={{fontWeight:700,color:"#2F7A55",width:14,flexShrink:0}}>↑</span><span><b>Hardware.</b> Dated knobs → new brass pulls</span></li>
+      </ul>
+
+      <div style={{background:"#234A3D",borderRadius:12,padding:"16px 18px",color:"#F4EDDF"}}>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+          <div>
+            <div style={{fontSize:".76rem",color:"rgba(244,237,223,.78)",fontWeight:600}}>National estimate</div>
+            <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.4rem",fontWeight:600}}>{fmtSigned$(base.valueAdded)}</div>
+            <div style={{fontSize:".76rem",color:"rgba(244,237,223,.7)"}}>{base.effectiveROI}% return on {estFmt(ex.spend)}</div>
+          </div>
+          <div>
+            <div style={{fontSize:".76rem",color:"rgba(244,237,223,.78)",fontWeight:600}}>With your photos</div>
+            <div style={{fontFamily:"'Fraunces',serif",fontSize:"clamp(1.05rem,3.4vw,1.4rem)",fontWeight:600,color:"#7DCBA1"}}>{fmtSigned$(adjLo.valueAdded)} to {fmtSigned$(adjHi.valueAdded)}</div>
+            <div style={{fontSize:".76rem",color:"rgba(244,237,223,.7)"}}>{adjLo.effectiveROI}% to {adjHi.effectiveROI}% return · {pctSigned(ex.low - 1)} to {pctSigned(ex.high - 1)}</div>
+          </div>
+        </div>
+        <div style={{fontSize:".72rem",color:"rgba(244,237,223,.7)",marginTop:12,paddingTop:10,borderTop:"1px solid rgba(255,255,255,.12)",lineHeight:1.5}}>Example: a {estFmt(ex.spend)} minor kitchen remodel, close to the national average job in the Cost vs. Value Report. The figures cover the whole remodel; the pictures show the cabinets. The photo adjustment shown is an example range. Yours depends on your photos and is capped at −30% to +25%. An estimate, not an appraisal.</div>
+      </div>
+
+      <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",gap:"12px 18px",marginTop:18}}>
+        <a href="/?action=signup" onClick={() => trackEvent("photo_example_cta_click", { location: "home" })}
+          style={{display:"inline-block",background:"#C16140",color:"#fff",textDecoration:"none",padding:".8rem 1.5rem",borderRadius:12,fontWeight:700,fontSize:".95rem"}}>Try it on your own project</a>
+        <span style={{fontSize:".78rem",color:"#8A8178",lineHeight:1.5,flex:"1 1 240px"}}>Tracking a project and keeping its photos is free. The photo review is on Plus (3 a month) and Pro (15 a month).</span>
+      </div>
+    </div>
+  );
+}
+
+function FreeToolsSection() {
+  const ref = useRef(null);
+  const [near, setNear] = useState(false);
+  // The estimator reads the project tables, so it loads only when the section is close to the screen.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") { setNear(true); return; }
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { setNear(true); io.disconnect(); } }, { rootMargin: "500px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <section id="free-tools" ref={ref} style={{padding:"clamp(48px,7vw,84px) 0 clamp(8px,2vw,24px)"}}>
       <div className="wrap">
         <div className="head center rv" style={{marginBottom:"clamp(24px,4vw,40px)"}}>
           <h2 className="h2">Try it before you sign up</h2>
-          <p className="sub">Two free tools that work without an account or a credit card.</p>
+          <p className="sub">Pick a project, then how big the job is. See what it typically costs and what buyers pay back. No account or credit card.</p>
         </div>
-        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,320px),1fr))",gap:16}}>
-          {tools.map(t => (
-            <div key={t.key} style={{background:"var(--pine)",borderRadius:20,padding:"clamp(1.4rem,3.5vw,2rem)",display:"flex",flexDirection:"column",alignItems:"flex-start",gap:".9rem"}}>
-              <span aria-hidden="true" style={{width:44,height:44,borderRadius:12,background:"rgba(244,237,223,.1)",color:"#F0CE7A",display:"inline-flex",alignItems:"center",justifyContent:"center"}}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{t.icon}</svg>
-              </span>
-              <h3 style={{fontFamily:"var(--display)",fontWeight:500,fontSize:"clamp(1.25rem,3vw,1.5rem)",color:"#F4EDDF",lineHeight:1.2,margin:0,letterSpacing:"-.01em"}}>{t.title}</h3>
-              <p style={{fontSize:".95rem",color:"rgba(244,237,223,.74)",lineHeight:1.6,margin:0,flexGrow:1}}>{t.text}</p>
-              <a href={t.href} onClick={() => trackEvent("free_tool_click", { tool: t.key, location: "home" })}
-                style={{display:"inline-block",background:"#C16140",color:"#fff",textDecoration:"none",padding:".8rem 1.5rem",borderRadius:12,fontWeight:700,fontSize:".95rem"}}>{t.cta} <span aria-hidden="true">→</span></a>
-            </div>
-          ))}
+        <div style={{maxWidth:820,margin:"0 auto",minHeight:near ? 0 : 420}}>
+          {near && <ProjectEstimator location="home"/>}
+        </div>
+        {near && <PhotoReviewExample/>}
+        <div style={{maxWidth:820,margin:"clamp(24px,4vw,36px) auto 0",display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:"1rem 1.5rem",padding:"18px 22px",border:"1px solid #E6DECF",borderRadius:16,background:"rgba(255,255,255,.55)"}}>
+          <div style={{flex:"1 1 280px",minWidth:0}}>
+            <div style={{fontFamily:"var(--display)",fontSize:"1.15rem",fontWeight:500,color:"#1F3D32",lineHeight:1.3,marginBottom:".3rem"}}>Home replacement forecast</div>
+            <div style={{fontSize:".92rem",color:"#5E574F",lineHeight:1.6}}>Enter the ages of your roof, heating and cooling and appliances to see what may need replacing in the next 5 years.</div>
+          </div>
+          <a href="/home-replacement-forecast" onClick={() => trackEvent("free_tool_click", { tool: "forecast", location: "home" })}
+            style={{flexShrink:0,display:"inline-block",background:"#234A3D",color:"#F4EDDF",textDecoration:"none",padding:".7rem 1.4rem",borderRadius:10,fontWeight:700,fontSize:".92rem"}}>Try the forecast <span aria-hidden="true">→</span></a>
         </div>
       </div>
     </section>
@@ -36000,72 +36112,175 @@ const PROJECTS_FAQ = [
 ];
 
 // ─── PROJECTS PAGE ────────────────────────────────────────────────────────────
-// Free project estimator on /home-projects (no account). A link can open one project with ?project=kitchen
-// and can scroll to it with #estimate.
-const ESTIMATOR_PROJECTS = [
-              {key:"kitchen",label:"Kitchen remodel",scope:"Mid-range update",roi:76,contractor:"$25k – $50k",diy:"$12k – $25k"},
-              {key:"bathroom",label:"Bathroom remodel",scope:"Full renovation",roi:66,contractor:"$20k – $40k",diy:"$9k – $18k"},
-              {key:"deck",label:"Deck addition",scope:"Standard deck",roi:80,contractor:"$12k – $25k",diy:"$5k – $12k"},
-              {key:"roof",label:"Roof replacement",scope:"Full tear-off",roi:68,contractor:"$20k – $45k",diy:null},
-              {key:"windows",label:"Window replacement",scope:"Full house",roi:85,contractor:"$15k – $30k",diy:"$7k – $15k"},
-              {key:"garage",label:"Garage door",scope:"Standard replacement",roi:194,contractor:"$1.2k – $2.5k",diy:"$700 – $1.5k"},
-              {key:"entry",label:"Entry door",scope:"Steel replacement",roi:136,contractor:"$800 – $1.8k",diy:"$400 – $900"},
-              {key:"siding",label:"Siding replacement",scope:"Full exterior",roi:114,contractor:"$12k – $25k",diy:"$5k – $12k"},
-            ];
-function ProjectEstimator() {
+// Free project estimator (no account), used on the homepage and on /home-projects. It reads the same project_roi_*
+// tables as the in-app ROI calculator (public read), so the two cannot disagree. A link can open one project and
+// scope with ?project=kitchen&scope=minor, and can scroll to the tool on /home-projects with #estimate.
+function estFmt(n) {
+  const v = Math.round(Number(n) || 0);
+  if (v >= 1000) { const k = v / 1000; return "$" + (Number.isInteger(k) ? k : k.toFixed(1).replace(/\.0$/, "")) + "k"; }
+  return "$" + v.toLocaleString();
+}
+function estRange(r) { return r && r.length === 2 ? `${estFmt(r[0])} – ${estFmt(r[1])}` : null; }
+function estDefaultScope(c) { return (c.scopes.length === 3 ? c.scopes[1] : c.scopes[0]).key; }
+const EST_LEGACY_KEYS = { garage: "garage_door", entry: "entry_door" };
+
+function ProjectEstimator({ location = "projects", showForecastLink = false }) {
+  const { roiData, loading } = useProjectROIData();
+  const cats = useMemo(() => {
+    if (!roiData?.categories) return [];
+    return Object.entries(roiData.categories)
+      .filter(([k, c]) => k !== "other" && c.roi != null && c.scopes && c.scopes.length)
+      .map(([key, c]) => ({ key, ...c }));
+  }, [roiData]);
   const [sel, setSel] = useState(null);
+  const [scopeKey, setScopeKey] = useState(null);
+  const [quote, setQuote] = useState("");
+  const started = useRef(false);
+
   useEffect(() => {
+    if (started.current || !cats.length) return;
+    started.current = true;
+    let key = cats.some(c => c.key === "kitchen") ? "kitchen" : cats[0].key;
+    let wantScope = null;
     try {
-      const want = new URLSearchParams(window.location.search).get("project");
-      if (want && ESTIMATOR_PROJECTS.some(x => x.key === want)) setSel(want);
+      const q = new URLSearchParams(window.location.search);
+      const p = q.get("project");
+      const hit = cats.find(c => c.key === (EST_LEGACY_KEYS[p] || p));
+      if (hit) { key = hit.key; wantScope = q.get("scope"); }
+    } catch { /* no window while pre-rendering */ }
+    const c = cats.find(x => x.key === key);
+    setSel(key);
+    setScopeKey(c.scopes.some(s => s.key === wantScope) ? wantScope : estDefaultScope(c));
+    try {
       if (window.location.hash === "#estimate") setTimeout(() => { const el = document.getElementById("estimate"); if (el) el.scrollIntoView({ block: "start" }); }, 60);
     } catch { /* no window while pre-rendering */ }
-  }, []);
-  const pick = (key) => {
-    const next = key === sel ? null : key;
-    setSel(next);
-    if (next) trackEvent("estimator_project_select", { project: next });
+  }, [cats]);
+
+  const box = { background: "#fff", border: "1px solid #E6DECF", borderRadius: 14, padding: "28px 24px", textAlign: "center", color: "#7A7370", fontSize: ".92rem", lineHeight: 1.6, minHeight: 200, display: "flex", alignItems: "center", justifyContent: "center" };
+  if (!cats.length) {
+    return (
+      <div role="status" style={box}>
+        {loading
+          ? "Pick a project, then how big the job is, to see the typical cost and what buyers usually pay back."
+          : <span>The estimator could not load right now. Refresh the page to try again, or <a href="/?action=signup" style={{color:"#C16140",fontWeight:700}}>sign up free</a> to track a project.</span>}
+      </div>
+    );
+  }
+
+  const cat = cats.find(c => c.key === sel) || cats[0];
+  const scope = cat.scopes.find(s => s.key === scopeKey) || cat.scopes[0];
+  const maxRoi = Math.max(100, ...cat.scopes.map(s => s.roi));
+  const independent = scope.confidence === "low" || !cat.isCVRTracked;
+  const range = estRange(scope.contractorCost);
+  const diy = estRange(scope.diyCost);
+  const qNum = Number(String(quote).replace(/[^0-9]/g, "")) || 0;
+  let qRes = null;
+  if (qNum > 0) {
+    const [lo, hi] = scope.contractorCost;
+    const far = qNum < lo * 0.85 || qNum > hi * 1.15;
+    const near = far ? suggestRoiScope(cat, qNum) : null;
+    qRes = { status: qNum < lo ? "below" : qNum > hi ? "above" : "within", near: near && near.key !== scope.key ? near : null };
+  }
+
+  const pickProject = (key) => {
+    if (key === cat.key) return;
+    const c = cats.find(x => x.key === key);
+    setSel(key); setScopeKey(estDefaultScope(c)); setQuote("");
+    trackEvent("estimator_project_select", { project: key, location });
   };
-  const active = ESTIMATOR_PROJECTS.find(p => p.key === sel);
+  const pickScope = (key) => {
+    setScopeKey(key);
+    trackEvent("estimator_scope_select", { project: cat.key, scope: key, location });
+  };
+
+  const chip = (on) => ({ padding: "7px 14px", borderRadius: 20, border: `1.5px solid ${on ? "#234A3D" : "#E6DECF"}`, background: on ? "#234A3D" : "#fff", color: on ? "#F4EDDF" : "#2A2723", fontSize: ".82rem", fontWeight: 600, cursor: "pointer", fontFamily: "'Hanken Grotesk',sans-serif" });
+  const label = { fontSize: ".78rem", fontWeight: 700, color: "#5E574F", margin: "0 0 10px", letterSpacing: ".01em" };
+
   return (
-    <div>
-      <div style={{display:"flex",gap:8,flexWrap:"wrap",justifyContent:"center",marginBottom:20}}>
-        {ESTIMATOR_PROJECTS.map(p => (
-          <button key={p.key} onClick={() => pick(p.key)} aria-pressed={sel === p.key}
-            style={{padding:"7px 14px",borderRadius:20,border:`1.5px solid ${sel===p.key?"#234A3D":"#E6DECF"}`,background:sel===p.key?"#234A3D":"#fff",color:sel===p.key?"#F4EDDF":"#2A2723",fontSize:".82rem",fontWeight:600,cursor:"pointer",fontFamily:"inherit",transition:"all .12s"}}>
-            {p.label}
-          </button>
+    <div style={{textAlign:"left"}}>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",justifyContent:"center",marginBottom:26}} role="group" aria-label="Project type">
+        {cats.map(c => (
+          <button key={c.key} type="button" onClick={() => pickProject(c.key)} aria-pressed={cat.key === c.key} style={chip(cat.key === c.key)}>{c.label}</button>
         ))}
       </div>
-      {active && (
-        <div style={{background:"#fff",border:"1.5px solid #234A3D",borderRadius:14,padding:"24px 28px",maxWidth:480,margin:"0 auto 24px"}}>
-          <div style={{fontSize:".7rem",fontWeight:700,letterSpacing:".1em",textTransform:"uppercase",color:"#C16140",marginBottom:6}}>{active.scope}</div>
-          <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.4rem",fontWeight:500,color:"#234A3D",marginBottom:16}}>{active.label}</div>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12,marginBottom:16}}>
-            <div style={{textAlign:"center",padding:"12px 8px",background:"#F4EDDF",borderRadius:10}}>
-              <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.5rem",fontWeight:600,color:"#234A3D"}}>{active.roi}%</div>
-              <div style={{fontSize:".65rem",color:"#A8A09A",textTransform:"uppercase",letterSpacing:".06em",marginTop:2}}>Avg ROI</div>
-            </div>
-            <div style={{textAlign:"center",padding:"12px 8px",background:"#F4EDDF",borderRadius:10}}>
-              <div style={{fontFamily:"'Fraunces',serif",fontSize:".95rem",fontWeight:600,color:"#234A3D",lineHeight:1.2}}>{active.contractor}</div>
-              <div style={{fontSize:".65rem",color:"#A8A09A",textTransform:"uppercase",letterSpacing:".06em",marginTop:2}}>Contractor</div>
-            </div>
-            <div style={{textAlign:"center",padding:"12px 8px",background:"#F4EDDF",borderRadius:10,opacity:active.diy?1:.5}}>
-              <div style={{fontFamily:"'Fraunces',serif",fontSize:active.diy?".95rem":".8rem",fontWeight:600,color:"#234A3D",lineHeight:1.2}}>{active.diy||"Pro install"}</div>
-              <div style={{fontSize:".65rem",color:"#A8A09A",textTransform:"uppercase",letterSpacing:".06em",marginTop:2}}>DIY</div>
-            </div>
+
+      <div id="est-scope-label" style={label}>How big is the job?</div>
+      <div role="radiogroup" aria-labelledby="est-scope-label" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,200px),1fr))",gap:12,marginBottom:10}}>
+        {cat.scopes.map(s => {
+          const on = s.key === scope.key;
+          return (
+            <button key={s.key} type="button" role="radio" aria-checked={on} onClick={() => pickScope(s.key)}
+              style={{textAlign:"left",padding:"16px 16px 14px",borderRadius:14,border:`1.5px solid ${on ? "#234A3D" : "#E6DECF"}`,background:on ? "#fff" : "rgba(255,255,255,.55)",boxShadow:on ? "0 0 0 3px rgba(35,74,61,.10)" : "none",cursor:"pointer",display:"flex",flexDirection:"column",gap:8,fontFamily:"'Hanken Grotesk',sans-serif",color:"#2A2723"}}>
+              <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.04rem",fontWeight:500,color:"#234A3D",lineHeight:1.25}}>{s.label}</span>
+              <span style={{fontSize:".78rem",color:"#7A7370",lineHeight:1.45,flexGrow:1}}>{s.includes}</span>
+              <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.15rem",fontWeight:600,color:"#234A3D"}}>{estRange(s.contractorCost)}</span>
+              <span style={{display:"block"}}>
+                <span aria-hidden="true" style={{display:"block",position:"relative",height:8,borderRadius:4,background:"#EFE7D6",overflow:"hidden"}}>
+                  <span style={{position:"absolute",left:0,top:0,bottom:0,width:`${Math.max(4, s.roi / maxRoi * 100)}%`,background:s.roi >= 100 ? "#234A3D" : "#C16140",borderRadius:4}}/>
+                  {maxRoi > 100 && <span style={{position:"absolute",top:0,bottom:0,left:`${100 / maxRoi * 100}%`,width:2,background:"#2A2723",opacity:.55}}/>}
+                </span>
+                <span style={{display:"block",fontSize:".76rem",color:"#5E574F",marginTop:6}}><b>${(s.roi / 100).toFixed(2)}</b> back per $1 spent</span>
+                {(s.confidence === "low" || !cat.isCVRTracked) && <span style={{display:"block",fontSize:".68rem",color:"#8A8178",marginTop:2}}>Independent estimate</span>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p style={{fontSize:".72rem",color:"#8A8178",lineHeight:1.5,margin:"0 0 22px"}}>Bars show what buyers typically pay back at resale for each dollar spent.{maxRoi > 100 ? " The dark tick marks break-even." : ""}</p>
+
+      <div style={{background:"#fff",border:"1.5px solid #234A3D",borderRadius:14,padding:"clamp(18px,3vw,26px)"}}>
+        <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.3rem",fontWeight:500,color:"#234A3D",marginBottom:4}}>{cat.label}: {scope.label.toLowerCase()}</div>
+        <p style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,margin:"0 0 16px"}}>{scope.includes}</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,150px),1fr))",gap:12,marginBottom:14}}>
+          <div style={{textAlign:"center",padding:"12px 8px",background:"#F4EDDF",borderRadius:10}}>
+            <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:600,color:"#234A3D",lineHeight:1.2}}>{range}</div>
+            <div style={{fontSize:".68rem",color:"#8A8178",marginTop:3}}>With a contractor</div>
           </div>
-          <p style={{fontSize:".8rem",color:"#7A7370",lineHeight:1.6,margin:"0 0 16px"}}>The finished result adds the same value to your home whether you hire a contractor or do it yourself. DIY means lower spend — so the same value added produces a higher return.</p>
-          <a href="/?action=signup" onClick={() => trackEvent("estimator_cta_click", { project: active.key })}
-            style={{display:"block",textAlign:"center",background:"#C16140",color:"#fff",textDecoration:"none",padding:"12px",borderRadius:10,fontWeight:700,fontSize:".9rem",fontFamily:"'Hanken Grotesk',sans-serif"}}>Track this project free →</a>
-          <p style={{fontSize:".74rem",color:"#8A8178",textAlign:"center",lineHeight:1.5,margin:"10px 0 0"}}>Project tracking is free. The ROI calculator with your own numbers is on Plus.</p>
+          <div style={{textAlign:"center",padding:"12px 8px",background:"#F4EDDF",borderRadius:10,opacity:diy ? 1 : .6}}>
+            <div style={{fontFamily:"'Fraunces',serif",fontSize:diy ? "1.05rem" : ".9rem",fontWeight:600,color:"#234A3D",lineHeight:1.2}}>{diy || "Not estimated"}</div>
+            <div style={{fontSize:".68rem",color:"#8A8178",marginTop:3}}>Doing it yourself</div>
+          </div>
+          <div style={{textAlign:"center",padding:"12px 8px",background:"#F4EDDF",borderRadius:10}}>
+            <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:600,color:"#234A3D",lineHeight:1.2}}>{scope.roi}% back at resale</div>
+            <div style={{fontSize:".68rem",color:"#8A8178",marginTop:3}}>{scope.roi >= 100 ? "More than it costs" : "Part of the cost"}</div>
+          </div>
         </div>
+        <p style={{fontSize:".8rem",color:"#7A7370",lineHeight:1.6,margin:"0 0 18px"}}>The finished work adds the same value whether you hire out or do it yourself. Doing it yourself just lowers what you spend.</p>
+
+        <div style={{borderTop:"1px solid #EFE7D6",paddingTop:16,marginBottom:18}}>
+          <label htmlFor="est-quote" style={{...label,display:"block"}}>Have a contractor quote? See how it compares.</label>
+          <div style={{position:"relative",maxWidth:200}}>
+            <span aria-hidden="true" style={{position:"absolute",left:12,top:"50%",transform:"translateY(-50%)",color:"#7A7370"}}>$</span>
+            <input id="est-quote" type="text" inputMode="numeric" autoComplete="off" placeholder="e.g. 14,000" value={quote}
+              onChange={e => { const d = e.target.value.replace(/[^0-9]/g, "").slice(0, 7); setQuote(d ? Number(d).toLocaleString() : ""); }}
+              onBlur={() => { if (qRes) trackEvent("estimator_quote_check", { project: cat.key, scope: scope.key, result: qRes.status, location }); }}
+              style={{width:"100%",boxSizing:"border-box",padding:"10px 12px 10px 26px",border:"1.5px solid #E6DECF",borderRadius:10,fontSize:".95rem",fontFamily:"'Hanken Grotesk',sans-serif",background:"#fff",color:"#2A2723"}}/>
+          </div>
+          {qRes && (
+            <div role="status" style={{fontSize:".84rem",color:"#2A2723",lineHeight:1.6,marginTop:10}}>
+              {qRes.status === "within" && <>That is inside the typical {range} for this scope.</>}
+              {qRes.status === "below" && <>That is under the typical {range}. Ask what the quote leaves out, or whether the job is smaller than &ldquo;{scope.label}&rdquo;.</>}
+              {qRes.status === "above" && <>That is over the typical {range}. Bigger spaces, premium finishes and older homes cost more, so it can still be fair. A second quote will tell you.</>}
+              {qRes.near && (
+                <div style={{marginTop:6}}>Your number looks closer to &ldquo;{qRes.near.label}&rdquo; (typically {estRange(qRes.near.contractorCost)}).{" "}
+                  <button type="button" onClick={() => pickScope(qRes.near.key)} style={{background:"none",border:"none",padding:0,color:"#C16140",fontWeight:700,textDecoration:"underline",cursor:"pointer",fontFamily:"inherit",fontSize:"inherit"}}>Compare with that scope</button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <a href="/?action=signup" onClick={() => trackEvent("estimator_cta_click", { project: cat.key, scope: scope.key, location })}
+          style={{display:"block",textAlign:"center",background:"#C16140",color:"#fff",textDecoration:"none",padding:"13px",borderRadius:10,fontWeight:700,fontSize:".95rem",fontFamily:"'Hanken Grotesk',sans-serif"}}>Track this project free</a>
+        <p style={{fontSize:".76rem",color:"#8A8178",textAlign:"center",lineHeight:1.55,margin:"10px 0 0"}}>Tracking the budget, contractor, invoices and photos is free. The calculator that works out what your own numbers add to your home&rsquo;s value is on Plus and Pro.</p>
+      </div>
+
+      <p style={{fontSize:".72rem",color:"#A8A09A",textAlign:"center",lineHeight:1.6,margin:"18px 0 0"}}>
+        {independent ? "This one is an independent estimate; the Cost vs. Value Report does not track it." : "Return figures are based on national Cost vs. Value Report data (Zonda / JLC, 2025)."} National averages: your market, size and finishes change the numbers. Not an appraisal.
+      </p>
+      {showForecastLink && (
+        <p style={{fontSize:".8rem",color:"#7A7370",textAlign:"center",lineHeight:1.6,margin:"14px 0 0"}}>Also free, no account: <a href="/home-replacement-forecast" onClick={() => trackEvent("free_tool_click", { tool: "forecast", location: "projects" })} style={{color:"#C16140",fontWeight:700}}>see what your home may need replaced in the next 5 years</a>.</p>
       )}
-      {!active && (
-        <div style={{textAlign:"center",color:"#A8A09A",fontSize:".88rem",marginBottom:24}}>Select a project above to see the estimate</div>
-      )}
-      <p style={{fontSize:".72rem",color:"#A8A09A",textAlign:"center",lineHeight:1.6}}>Based on national Cost vs. Value Report averages. Actual returns vary by region and project quality.</p>
-      <p style={{fontSize:".8rem",color:"#7A7370",textAlign:"center",lineHeight:1.6,margin:"14px 0 0"}}>Also free, no account: <a href="/home-replacement-forecast" onClick={() => trackEvent("free_tool_click", { tool: "forecast", location: "estimator" })} style={{color:"#234A3D",fontWeight:700}}>what your home may need in the next 5 years</a>.</p>
     </div>
   );
 }
@@ -36197,9 +36412,9 @@ function HomeProjectsPage() {
           <div style={{textAlign:"center",marginBottom:32}}>
             <div style={{fontSize:".72rem",fontWeight:700,letterSpacing:".16em",textTransform:"uppercase",color:"#C16140",marginBottom:12}}>Free estimate — no account required</div>
             <h2 style={{fontFamily:"'Fraunces',serif",fontWeight:500,fontSize:"clamp(1.6rem,3vw,2.2rem)",color:"#234A3D",letterSpacing:"-.02em",marginBottom:12}}>What will your project return?</h2>
-            <p style={{fontSize:"1rem",color:"#7A7370",maxWidth:"34rem",margin:"0 auto 28px",lineHeight:1.6}}>Pick a project type below and see the typical cost range and resale value return — then sign up to run the full calculator with your own numbers.</p>
+            <p style={{fontSize:"1rem",color:"#7A7370",maxWidth:"34rem",margin:"0 auto 28px",lineHeight:1.6}}>Pick a project and how big the job is. See the typical cost range with a contractor or doing it yourself, and what buyers usually pay back. Then track it free.</p>
           </div>
-          <ProjectEstimator/>
+          <ProjectEstimator showForecastLink/>
         </LPSection>
         <LPRelated hrefs={["/home-expense-tracker","/home-condition-assessment","/home-document-vault","/contractor-tracker"]}/>
         <LPCTA h2="Renovate smarter." sub="Track every project, know the ROI, and build a complete renovation history for your home." btnLabel="Start for free →"/>
@@ -38300,7 +38515,7 @@ const BLOG_FREE_TOOL = {
   estimator: {
     href: "/home-projects#estimate",
     title: "See what a project typically costs and returns",
-    text: "Pick a renovation project to see the typical cost range and the share usually recovered at resale. Free, no account needed.",
+    text: "Pick a renovation project and how big the job is to see the typical cost range and what buyers usually pay back at resale. Free, no account needed.",
     cta: "Try the estimator",
     slugs: ["diy-vs-hire-pro-home-repair","prepare-home-for-sale-maintenance-checklist"],
   },
