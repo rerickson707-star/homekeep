@@ -2689,7 +2689,8 @@ img,.lp-root img{max-width:100%;height:auto}
 .lp-root .dv-pill{flex-shrink:0;font-size:.62rem;font-weight:700;padding:2px 8px;border-radius:20px;background:#E9F1EA;color:#3E7D5A}
 .lp-root .dv-pill.watch{background:#FBF3DE;color:#B8861E}
 .lp-root .dv-pill.cs{background:#EFE9DF;color:#8A8178}
-@media (max-width:900px){.lp-root .duo{grid-template-columns:1fr}}
+.lp-root .duo-card.duo-wide{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(22px,4vw,44px);align-items:center}
+@media (max-width:900px){.lp-root .duo{grid-template-columns:1fr}.lp-root .duo-card.duo-wide{grid-template-columns:1fr}}
 /* landing FAQ */
 .lp-root .faq{max-width:760px;margin:0 auto}
 .lp-root .faq details{border-bottom:1px solid var(--line);padding:1.1rem 0}
@@ -5002,13 +5003,31 @@ const LANDING_FAQ = [
   ["What is Ask Steadwell?","Ask Steadwell is an AI assistant built into Steadwell. Ask a question in plain English and it answers from your own records: assets, warranties, tasks, service history, expenses and documents. It can suggest tasks, but nothing is saved until you add it. Free accounts get 3 questions to try; Plus includes 30 a month and Pro 150."],
 ];
 
-// Two free tools that work without an account. Shown high on the homepage so a visitor can try Steadwell before signing up.
 // Homepage example of the before / during / after photo review (Plus and Pro). Nothing here calls the AI:
 // the scenes are illustrations and the numbers come from the real ROI engine with an example spend and an example
 // photo adjustment. To use real project photos later, fill PHOTO_REVIEW_PHOTOS with three image URLs
 // ({ before, during, after }); the illustrations are then replaced and the "Illustration" caption becomes "Example project".
 const PHOTO_REVIEW_PHOTOS = null;
 const PHOTO_REVIEW_EXAMPLE = { category: "kitchen", scope: "minor", spend: 28000, low: 1.05, high: 1.12 };
+
+// Small line icons for the public pages (the brand uses line icons, not emoji).
+const LP_GLYPHS = {
+  shield: <><path d="M12 3l7 3.5v5c0 4-3 6.5-7 8.5-4-2-7-4.5-7-8.5v-5z"/><path d="M9 12l2 2 4-4"/></>,
+  home: <><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></>,
+  wrench: <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>,
+  bolt: <path d="M13 2 4 14h6l-1 8 9-12h-6z"/>,
+  pulse: <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>,
+  alert: <><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></>,
+  pin: <><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></>,
+  landmark: <><path d="M3 21h18"/><path d="M5 21V10M9 21V10M15 21V10M19 21V10"/><path d="M12 3 2 8h20z"/></>,
+  scale: <><path d="M12 3v18"/><path d="M5 21h14"/><path d="M5 7h14"/><path d="M5 7l-3 7a3 3 0 0 0 6 0z"/><path d="M19 7l-3 7a3 3 0 0 0 6 0z"/></>,
+  search: <><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></>,
+  clipboard: <><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 14l2 2 4-4"/></>,
+  coins: <><circle cx="12" cy="12" r="9"/><path d="M14.5 9.2c-.4-.8-1.4-1.2-2.5-1.2-1.4 0-2.5.7-2.5 1.8 0 2.5 5 1.2 5 3.7 0 1.1-1.1 1.8-2.5 1.8-1.1 0-2.1-.4-2.5-1.3"/><path d="M12 6v2M12 16v2"/></>,
+};
+function LpGlyph({ name, size = 18 }) {
+  return <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{display:"block",flexShrink:0}}>{LP_GLYPHS[name]}</svg>;
+}
 
 function ReviewScene({ stage }) {
   const doors = [14, 48, 82, 116];
@@ -5045,7 +5064,7 @@ function ReviewScene({ stage }) {
   );
 }
 
-function PhotoReviewExample() {
+function PhotoReviewExample({ variant = "full" }) {
   const { roiData } = useProjectROIData();
   const ex = PHOTO_REVIEW_EXAMPLE;
   const cat = roiData?.categories?.[ex.category];
@@ -5061,6 +5080,50 @@ function PhotoReviewExample() {
   ];
   const dots = (n) => [1, 2, 3, 4, 5].map(i => <span key={i} style={{width:8,height:8,borderRadius:"50%",background:i <= n ? "#234A3D" : "#E6DECF",display:"inline-block"}}/>);
   const real = !!PHOTO_REVIEW_PHOTOS;
+  const scenes = (
+    <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:"clamp(6px,1.4vw,10px)"}}>
+      {stages.map(s => (
+        <div key={s.key}>
+          <div style={{position:"relative",borderRadius:10,overflow:"hidden",border:"1px solid #E6DECF"}}>
+            {real ? <img src={PHOTO_REVIEW_PHOTOS[s.key]} alt={`${s.label} photo of the project`} loading="lazy" style={{display:"block",width:"100%",aspectRatio:"4/3",objectFit:"cover"}}/> : <ReviewScene stage={s.key}/>}
+            <span style={{position:"absolute",left:6,bottom:6,background:"rgba(0,0,0,.6)",color:"#fff",fontSize:".7rem",fontWeight:700,padding:"2px 8px",borderRadius:5}}>{s.label}</span>
+          </div>
+          <div style={{marginTop:8,display:"flex",flexDirection:"column",alignItems:"flex-start",gap:4}}>
+            <span aria-label={s.score > 0 ? `${s.score} of 5` : undefined} style={{display:"inline-flex",gap:3,minHeight:8}}>{s.score > 0 ? dots(s.score) : null}</span>
+            <span style={{fontSize:".76rem",fontWeight:700,color:"#2A2723"}}>{s.word}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+  if (variant === "strip") return (
+    <article className="duo-card duo-wide">
+      <div>
+        <h3>Photos sharpen the estimate</h3>
+        <p style={{margin:"10px 0 0"}}>The national figure assumes a typical job. Add before, during and after photos to a project and Steadwell shows how far your result moves it. You decide whether to use the change.</p>
+        <p style={{margin:"10px 0 14px",fontSize:".84rem",color:"#8A8178"}}>Photo review is on Plus (3 a month) and Pro (15 a month). Tracking a project and keeping its photos is free.</p>
+        <a className="duo-link" href="/home-projects#estimate" onClick={() => trackEvent("photo_example_cta_click", { location: "home_spotlight" })}>Try the free project estimator <span aria-hidden="true">→</span></a>
+      </div>
+      <div>
+        {scenes}
+        <div style={{background:"#234A3D",borderRadius:12,padding:"14px 16px",color:"#F4EDDF",marginTop:12}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}>
+            <div>
+              <div style={{fontSize:".74rem",color:"rgba(244,237,223,.78)",fontWeight:600}}>National estimate</div>
+              <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.25rem",fontWeight:600}}>{fmtSigned$(base.valueAdded)}</div>
+              <div style={{fontSize:".74rem",color:"rgba(244,237,223,.7)"}}>{base.effectiveROI}% on {estFmt(ex.spend)}</div>
+            </div>
+            <div>
+              <div style={{fontSize:".74rem",color:"rgba(244,237,223,.78)",fontWeight:600}}>With your photos</div>
+              <div style={{fontFamily:"'Fraunces',serif",fontSize:"clamp(.98rem,3.2vw,1.25rem)",fontWeight:600,color:"#7DCBA1"}}>{fmtSigned$(adjLo.valueAdded)} to {fmtSigned$(adjHi.valueAdded)}</div>
+              <div style={{fontSize:".74rem",color:"rgba(244,237,223,.7)"}}>{adjLo.effectiveROI}% to {adjHi.effectiveROI}%</div>
+            </div>
+          </div>
+        </div>
+        <p style={{fontSize:".7rem",color:"#8A8178",margin:"10px 0 0",lineHeight:1.5}}>{real ? "Example project" : "Illustrations of an example project"}: a {estFmt(ex.spend)} minor kitchen remodel, close to the national average job in the Cost vs. Value Report. The figures cover the whole remodel and the photo adjustment is an example range; yours depends on your photos and is capped at −30% to +25%. An estimate, not an appraisal.</p>
+      </div>
+    </article>
+  );
   return (
     <div style={{maxWidth:820,margin:"clamp(24px,4vw,36px) auto 0",background:"#fff",border:"1px solid #E6DECF",borderRadius:20,padding:"clamp(18px,3.5vw,30px)",textAlign:"left"}}>
       <div style={{display:"flex",flexWrap:"wrap",alignItems:"baseline",justifyContent:"space-between",gap:"6px 16px",marginBottom:6}}>
@@ -5113,48 +5176,6 @@ function PhotoReviewExample() {
         <span style={{fontSize:".78rem",color:"#8A8178",lineHeight:1.5,flex:"1 1 240px"}}>Tracking a project and keeping its photos is free. The photo review is on Plus (3 a month) and Pro (15 a month).</span>
       </div>
     </div>
-  );
-}
-
-function FreeToolsSection() {
-  const ref = useRef(null);
-  const [near, setNear] = useState(false);
-  const [showPhotos, setShowPhotos] = useState(false);
-  // The estimator reads the project tables, so it loads only when the section is close to the screen.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof IntersectionObserver === "undefined") { setNear(true); return; }
-    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { setNear(true); io.disconnect(); } }, { rootMargin: "500px 0px" });
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-  return (
-    <section id="free-tools" ref={ref} style={{padding:"clamp(36px,5vw,56px) 0 clamp(8px,2vw,24px)"}}>
-      <div className="wrap">
-        <div className="head center rv" style={{marginBottom:"clamp(18px,3vw,28px)"}}>
-          <h2 className="h2">Try it before you sign up</h2>
-          <p className="sub">Pick a project, then how big the job is. See what it typically costs and what buyers pay back. No account or credit card.</p>
-        </div>
-        <div style={{maxWidth:820,margin:"0 auto",minHeight:near ? 0 : 300}}>
-          {near && <ProjectEstimator location="home" compact/>}
-        </div>
-        {near && (
-          <div style={{maxWidth:820,margin:"clamp(12px,2vw,18px) auto 0",textAlign:"center"}}>
-            <button type="button" aria-expanded={showPhotos} onClick={() => { setShowPhotos(v => !v); trackEvent("photo_example_toggle", { open: !showPhotos, location: "home" }); }}
-              style={{background:"none",border:"none",padding:"6px 4px",cursor:"pointer",color:"#234A3D",fontWeight:700,fontSize:".92rem",fontFamily:"inherit",textDecoration:"underline"}}>{showPhotos ? "Hide the photo example" : "See how photos sharpen the estimate"}</button>
-          </div>
-        )}
-        {near && showPhotos && <PhotoReviewExample/>}
-        <div style={{maxWidth:820,margin:"clamp(14px,2.5vw,22px) auto 0",display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:".8rem 1.5rem",padding:"14px 20px",border:"1px solid #E6DECF",borderRadius:16,background:"rgba(255,255,255,.55)"}}>
-          <div style={{flex:"1 1 280px",minWidth:0}}>
-            <div style={{fontFamily:"var(--display)",fontSize:"1.15rem",fontWeight:500,color:"#1F3D32",lineHeight:1.3,marginBottom:".3rem"}}>Home replacement forecast</div>
-            <div style={{fontSize:".92rem",color:"#5E574F",lineHeight:1.6}}>Enter the ages of your roof, heating and cooling and appliances to see what may need replacing in the next 5 years.</div>
-          </div>
-          <a href="/home-replacement-forecast" onClick={() => trackEvent("free_tool_click", { tool: "forecast", location: "home" })}
-            style={{flexShrink:0,display:"inline-block",background:"#234A3D",color:"#F4EDDF",textDecoration:"none",padding:".7rem 1.4rem",borderRadius:10,fontWeight:700,fontSize:".92rem"}}>Try the forecast <span aria-hidden="true">→</span></a>
-        </div>
-      </div>
-    </section>
   );
 }
 
@@ -5341,7 +5362,7 @@ function LandingPage({ onSignIn, onSignUp }) {
     },
     {
       ic: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 17h7m-3.5-3.5v7"/></svg>,
-      title: "Projects & ROI", desc: "Track renovations and see your estimated return. When the work is done, AI reviews your before and after photos to sharpen it.", tag: "Free · AI review on Plus",
+      title: "Projects & ROI", desc: "Check what a renovation typically costs and returns before you start, free. Then track the budget, contractor and photos.", tag: "Free · AI review on Plus",
       drawer: "Log any renovation project with budget, timeline, contractor, and photos. Free on all plans. On Plus and Pro, the ROI calculator uses industry Cost vs. Value report data to estimate what each project adds to your home’s resale value, and AI can review your before and after photos to adjust that estimate for the work you actually did.",
       drawerCta: "Projects free · ROI calculator and AI review on Plus →",
       href: "/home-projects",
@@ -5460,7 +5481,7 @@ function LandingPage({ onSignIn, onSignUp }) {
               <button className="btn btn-ghost" onClick={() => scrollTo("features")}>See how it works</button>
             </div>
             <p className="hero-micro"><b>Free forever plan.</b> No credit card required. Set up in about 10 minutes.</p>
-            <p className="hero-micro" style={{marginTop:".4rem"}}>Not ready to sign up? <a href="#free-tools" onClick={e => { e.preventDefault(); trackEvent("free_tool_click", { tool: "section", location: "hero" }); scrollTo("free-tools"); }} style={{color:"rgba(244,237,223,.9)",textDecoration:"underline",textUnderlineOffset:3}}>Try a free tool first.</a></p>
+            <p className="hero-micro" style={{marginTop:".4rem"}}>Not ready to sign up? Try the free <a href="/home-projects#estimate" onClick={() => trackEvent("free_tool_click", { tool: "estimator", location: "hero" })} style={{color:"rgba(244,237,223,.9)",textDecoration:"underline",textUnderlineOffset:3}}>project estimator</a> or the <a href="/home-replacement-forecast" onClick={() => trackEvent("free_tool_click", { tool: "forecast", location: "hero" })} style={{color:"rgba(244,237,223,.9)",textDecoration:"underline",textUnderlineOffset:3}}>home replacement forecast</a>.</p>
           </div>
           <div className="hero-vis rv" style={{ transitionDelay: ".14s" }}>
             <div className="blob" aria-hidden="true"/>
@@ -5494,9 +5515,9 @@ function LandingPage({ onSignIn, onSignUp }) {
               </div>
               <div className="pv-list" aria-hidden="true">
                 <div className="pv-lh">Coming up</div>
-                <div className="pv-item" style={{ "--d": ".75s" }}><span className="pv-ic">🛡️</span><div className="pv-it"><b>Water heater warranty ends</b><span>Warranty coverage ending soon</span></div><span className="pv-bd">24 days</span></div>
-                <div className="pv-item" style={{ "--d": ".9s" }}><span className="pv-ic">🏠</span><div className="pv-it"><b>Home insurance renews</b><span>Review your policy</span></div><span className="pv-bd">62 days</span></div>
-                <div className="pv-item ok" style={{ "--d": "1.05s" }}><span className="pv-ic">🔧</span><div className="pv-it"><b>Replace HVAC filter</b><span>Maintenance</span></div><span className="pv-bd">5 days</span></div>
+                <div className="pv-item" style={{ "--d": ".75s" }}><span className="pv-ic" style={{color:"#B8861E"}}><LpGlyph name="shield"/></span><div className="pv-it"><b>Water heater warranty ends</b><span>Warranty coverage ending soon</span></div><span className="pv-bd">24 days</span></div>
+                <div className="pv-item" style={{ "--d": ".9s" }}><span className="pv-ic" style={{color:"#B8861E"}}><LpGlyph name="home"/></span><div className="pv-it"><b>Home insurance renews</b><span>Review your policy</span></div><span className="pv-bd">62 days</span></div>
+                <div className="pv-item ok" style={{ "--d": "1.05s" }}><span className="pv-ic" style={{color:"#2F7A55"}}><LpGlyph name="wrench"/></span><div className="pv-it"><b>Replace HVAC filter</b><span>Maintenance</span></div><span className="pv-bd">5 days</span></div>
                 <div className="pv-clear"><i>✓</i><span>14 items checked against federal recalls. No matches.</span></div>
               </div>
             </div>
@@ -5515,9 +5536,6 @@ function LandingPage({ onSignIn, onSignUp }) {
           </div>
         </div>
       </section>
-
-      {/* ── FREE TOOLS ── */}
-      <FreeToolsSection/>
 
       {/* ── EDITORIAL STATEMENT ── */}
       <section className="band">
@@ -5589,13 +5607,13 @@ function LandingPage({ onSignIn, onSignUp }) {
           <div className="head center rv">
             <div className="eyebrow">New in Steadwell</div>
             <h2 className="h2">Watch the bills.<br/>Know the condition.</h2>
-            <p className="sub">Two ways Steadwell keeps an eye on your home between the big repairs.</p>
+            <p className="sub">Ways Steadwell keeps an eye on your home between the big repairs, and on what your projects are worth.</p>
           </div>
           <div className="duo">
             <article className="duo-card rv">
               <div className="duo-vis" aria-hidden="true">
-                <div className="dv-top"><span>⚡ Electric</span><span className="dv-tag">Example</span></div>
-                <div className="dv-warn">⚠️ Last bill is 42% above your 6-month average</div>
+                <div className="dv-top"><span style={{display:"inline-flex",alignItems:"center",gap:6}}><LpGlyph name="bolt" size={15}/>Electric</span><span className="dv-tag">Example</span></div>
+                <div className="dv-warn" style={{display:"flex",alignItems:"center",gap:8}}><LpGlyph name="alert" size={15}/>Last bill is 42% above your 6-month average</div>
                 <div className="dv-bars">
                   {[["May",112],["Jun",104],["Jul",98],["Aug",121],["Sep",109],["Oct",168]].map(([m,v],i,a) => (
                     <div key={m} className="dv-bar"><span className="dv-amt">${v}</span><i className={i === a.length - 1 ? "hot" : ""} style={{height: Math.round(v / 168 * 54)}}/><span className="dv-mo">{m}</span></div>
@@ -5613,7 +5631,7 @@ function LandingPage({ onSignIn, onSignUp }) {
             </article>
             <article className="duo-card rv" style={{ transitionDelay: ".08s" }}>
               <div className="duo-vis" aria-hidden="true">
-                <div className="dv-top"><span>🩺 Water heater · Condition</span><span className="dv-tag">Example</span></div>
+                <div className="dv-top"><span style={{display:"inline-flex",alignItems:"center",gap:6}}><LpGlyph name="pulse" size={15}/>Water heater · Condition</span><span className="dv-tag">Example</span></div>
                 <div className="dv-score">
                   <div className="dv-num">3<span>/5</span><b>Fair</b></div>
                   <div className="dv-meta"><div className="dv-dots"><i className="on"/><i className="on"/><i className="on"/><i/><i/></div><div>About 4 years left</div></div>
@@ -5632,6 +5650,7 @@ function LandingPage({ onSignIn, onSignUp }) {
               <a className="duo-link" href="/home-condition-assessment">Explore condition assessment <span aria-hidden="true">→</span></a>
             </article>
           </div>
+          <div style={{marginTop:22}}><PhotoReviewExample variant="strip"/></div>
         </div>
       </section>
 
@@ -5754,15 +5773,15 @@ function LandingPage({ onSignIn, onSignUp }) {
             </div>
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:".75rem"}}>
               {[
-                {icon:"📍", label:"State-specific programs"},
-                {icon:"🏦", label:"Down payment assistance"},
-                {icon:"⚖️", label:"Disclosure laws explained"},
-                {icon:"🔍", label:"County-level intelligence"},
-                {icon:"📋", label:"Inspection checklists"},
-                {icon:"💰", label:"Tax savings & exemptions"},
+                {icon:"pin", label:"State-specific programs"},
+                {icon:"landmark", label:"Down payment assistance"},
+                {icon:"scale", label:"Disclosure laws explained"},
+                {icon:"search", label:"County-level intelligence"},
+                {icon:"clipboard", label:"Inspection checklists"},
+                {icon:"coins", label:"Tax savings & exemptions"},
               ].map((f,i) => (
                 <div key={i} style={{display:"flex",alignItems:"center",gap:".65rem",background:"#fff",border:"1px solid rgba(35,74,61,.1)",borderRadius:12,padding:".75rem 1rem"}}>
-                  <span style={{fontSize:"1.1rem"}}>{f.icon}</span>
+                  <span style={{color:"var(--pine)",display:"flex"}}><LpGlyph name={f.icon} size={20}/></span>
                   <span style={{fontSize:".82rem",color:"var(--ink)",fontWeight:500,lineHeight:1.3}}>{f.label}</span>
                 </div>
               ))}
@@ -20170,7 +20189,7 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, profile=null, onOpenInsurance }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [modal, setModal] = useState(false);
@@ -20249,6 +20268,17 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     }
     onClearPendingSelectedExpense?.();
   }, [pendingSelectedExpense]);
+
+  // From the dashboard card after sign-up: open the New Project form with the estimator choice filled in.
+  useEffect(() => {
+    if (!pendingNewProject) return;
+    setView("projects");
+    setSelectedProject(null);
+    setProjectEditData({ status: "Planning", start_date: localISO(), name: pendingNewProject.name || "", roi_category: pendingNewProject.roi_category || "", roi_scope: pendingNewProject.roi_scope || "", budget: pendingNewProject.budget || "" });
+    setProjectEditId(null);
+    setProjectModal(true);
+    onClearPendingNewProject?.();
+  }, [pendingNewProject]);
 
   const save = async () => {
     if(!editData.description?.trim()) return;
@@ -28104,6 +28134,7 @@ export default function App() {
   const [pendingWarrantyTracker, setPendingWarrantyTracker] = useState(false);
   const [pendingSelectedAsset, setPendingSelectedAsset] = useState(null);
   const [pendingSelectedExpense, setPendingSelectedExpense] = useState(null);
+  const [pendingNewProject, setPendingNewProject] = useState(null);
   const [pendingSelectedTask, setPendingSelectedTask] = useState(null);
   const [assetsResetSignal, setAssetsResetSignal] = useState(0);
   const [showWarrantyModule, setShowWarrantyModule] = useState(false);
@@ -28950,10 +28981,10 @@ export default function App() {
           ) : (
             <>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
-              <div style={{display:tab==="dashboard"?"block":"none"}}><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
@@ -32690,6 +32721,35 @@ function HomeForecastPage() {
 
 // Dashboard card: a visitor who used the free forecast and then signed up can add those items in one tap.
 // Nothing is added until they press the button, and items already in the account are left out.
+// Shown on the dashboard after sign-up when the person came from the free estimator: offers to open the
+// New Project form with their project type, job size and quote already filled in. Nothing is saved until
+// they press Save in that form. Only the home's owner sees it.
+function EstimatorProjectCard({ isOwner, onAdd }) {
+  const { roiData } = useProjectROIData();
+  const [intent, setIntent] = useState(() => loadEstimatorIntent());
+  if (!isOwner || !intent || !roiData?.categories) return null;
+  const cats = roiData.categories;
+  const key = Object.prototype.hasOwnProperty.call(cats, intent.project) ? intent.project : (Object.prototype.hasOwnProperty.call(EST_LEGACY_KEYS, intent.project) ? EST_LEGACY_KEYS[intent.project] : null);
+  const cat = key ? cats[key] : null;
+  if (!cat || cat.roi == null) return null;
+  const sc = cat.scopes?.find(x => x.key === intent.scope) || null;
+  const dismiss = () => { clearEstimatorIntent(); setIntent(null); };
+  const add = () => {
+    clearEstimatorIntent(); setIntent(null);
+    onAdd({ name: cat.label, roi_category: key, roi_scope: sc ? sc.key : "", budget: intent.quote || "" });
+  };
+  return (
+    <div style={{margin:"0 0 1rem",background:"var(--white)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:"1rem"}}>
+      <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",marginBottom:".35rem"}}>Add your {cat.label.toLowerCase()} to your projects?</div>
+      <div style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,marginBottom:".85rem"}}>{sc ? <span>In our free estimator you chose <b style={{color:"#4A443D"}}>{sc.label}</b>{intent.quote ? <span>, with a quote of ${intent.quote.toLocaleString()}</span> : null}.</span> : "You were looking at this project in our free estimator."} Add it to your projects to track the budget, contractor and photos, and we will fill in what you picked.</div>
+      <div style={{display:"flex",gap:".6rem",flexWrap:"wrap"}}>
+        <button type="button" onClick={add} style={{background:"#234A3D",color:"#fff",border:"none",borderRadius:10,padding:".7rem 1.1rem",fontWeight:700,fontSize:".86rem",cursor:"pointer",fontFamily:"inherit"}}>Add this project</button>
+        <button type="button" onClick={dismiss} style={{background:"none",border:"none",color:"#7A7370",fontSize:".84rem",cursor:"pointer",padding:".7rem .4rem",fontFamily:"inherit"}}>No thanks</button>
+      </div>
+    </div>
+  );
+}
+
 function ForecastImportCard({ warranties, setWarranties, userId, propertyId, toast }) {
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -36131,6 +36191,27 @@ function estRange(r) { return r && r.length === 2 ? `${estFmt(r[0])} – ${estFm
 function estDefaultScope(c) { return (c.scopes.length === 3 ? c.scopes[1] : c.scopes[0]).key; }
 const EST_LEGACY_KEYS = { garage: "garage_door", entry: "entry_door" };
 
+// What the visitor picked in the free estimator, kept in this browser for 7 days so that signing up from it
+// does not lose their choice. Only the project type, the size of the job and an optional quote are stored.
+const EST_INTENT_KEY = "sw_estimator_intent";
+const EST_INTENT_TTL = 7 * 86400000;
+function saveEstimatorIntent({ project, scope, quote }) {
+  try {
+    localStorage.setItem(EST_INTENT_KEY, JSON.stringify({ project: String(project || ""), scope: scope ? String(scope) : "", quote: Number.isFinite(quote) && quote > 0 ? Math.round(quote) : null, t: Date.now() }));
+  } catch { /* storage unavailable: sign-up still works, the choice is just not carried */ }
+}
+function clearEstimatorIntent() { try { localStorage.removeItem(EST_INTENT_KEY); } catch { /* ignore */ } }
+function loadEstimatorIntent() {
+  try {
+    const raw = localStorage.getItem(EST_INTENT_KEY);
+    if (!raw) return null;
+    const r = JSON.parse(raw);
+    const ok = r && typeof r.project === "string" && r.project && typeof r.t === "number" && Date.now() - r.t >= 0 && Date.now() - r.t <= EST_INTENT_TTL;
+    if (!ok) { clearEstimatorIntent(); return null; }
+    return { project: r.project, scope: typeof r.scope === "string" ? r.scope : "", quote: Number.isFinite(r.quote) && r.quote > 0 ? r.quote : null };
+  } catch { clearEstimatorIntent(); return null; }
+}
+
 function ProjectEstimator({ location = "projects", showForecastLink = false, compact = false }) {
   const { roiData, loading } = useProjectROIData();
   const cats = useMemo(() => {
@@ -36237,7 +36318,7 @@ function ProjectEstimator({ location = "projects", showForecastLink = false, com
 
       {compact ? (
         <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"center",gap:"10px 22px"}}>
-          <a href="/?action=signup" onClick={() => trackEvent("estimator_cta_click", { project: cat.key, scope: scope.key, location })}
+          <a href="/?action=signup" onClick={() => { saveEstimatorIntent({ project: cat.key, scope: scope.key, quote: qNum }); trackEvent("estimator_cta_click", { project: cat.key, scope: scope.key, location }); }}
             style={{display:"inline-block",background:"#C16140",color:"#fff",textDecoration:"none",padding:".8rem 1.6rem",borderRadius:12,fontWeight:700,fontSize:".95rem",fontFamily:"'Hanken Grotesk',sans-serif"}}>Track this project free</a>
           <a href={`/home-projects?project=${cat.key}&scope=${scope.key}#estimate`} onClick={() => trackEvent("estimator_full_click", { project: cat.key, scope: scope.key, location })}
             style={{color:"#234A3D",fontWeight:700,fontSize:".9rem",textDecoration:"underline"}}>Check a quote and see the full breakdown</a>
@@ -36285,7 +36366,7 @@ function ProjectEstimator({ location = "projects", showForecastLink = false, com
           )}
         </div>
 
-        <a href="/?action=signup" onClick={() => trackEvent("estimator_cta_click", { project: cat.key, scope: scope.key, location })}
+        <a href="/?action=signup" onClick={() => { saveEstimatorIntent({ project: cat.key, scope: scope.key, quote: qNum }); trackEvent("estimator_cta_click", { project: cat.key, scope: scope.key, location }); }}
           style={{display:"block",textAlign:"center",background:"#C16140",color:"#fff",textDecoration:"none",padding:"13px",borderRadius:10,fontWeight:700,fontSize:".95rem",fontFamily:"'Hanken Grotesk',sans-serif"}}>Track this project free</a>
         <p style={{fontSize:".76rem",color:"#8A8178",textAlign:"center",lineHeight:1.55,margin:"10px 0 0"}}>Tracking the budget, contractor, invoices and photos is free. The calculator that works out what your own numbers add to your home&rsquo;s value is on Plus and Pro.</p>
       </div>
@@ -36431,6 +36512,7 @@ function HomeProjectsPage() {
             <p style={{fontSize:"1rem",color:"#7A7370",maxWidth:"34rem",margin:"0 auto 28px",lineHeight:1.6}}>Pick a project and how big the job is. See the typical cost range with a contractor or doing it yourself, and what buyers usually pay back. Then track it free.</p>
           </div>
           <ProjectEstimator showForecastLink/>
+          <PhotoReviewExample/>
         </LPSection>
         <LPRelated hrefs={["/home-expense-tracker","/home-condition-assessment","/home-document-vault","/contractor-tracker"]}/>
         <LPCTA h2="Renovate smarter." sub="Track every project, know the ROI, and build a complete renovation history for your home." btnLabel="Start for free →"/>
