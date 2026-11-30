@@ -1,4 +1,4 @@
-// Steadwell v472 — 2026-11-29
+// Steadwell v473 — 2026-11-29
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -29521,13 +29521,87 @@ function adLoadStates() {
   return _adTopoPromise;
 }
 
+// Countries: names match the world-atlas outline file so a user's country can be found on the world map.
+const AD_US = "United States of America";
+const AD_COUNTRY_LIST = "Fiji|Tanzania|W. Sahara|Canada|United States of America|Kazakhstan|Uzbekistan|Papua New Guinea|Indonesia|Argentina|Chile|Dem. Rep. Congo|Somalia|Kenya|Sudan|Chad|Haiti|Dominican Rep.|Russia|Bahamas|Falkland Is.|Norway|Greenland|Fr. S. Antarctic Lands|Timor-Leste|South Africa|Lesotho|Mexico|Uruguay|Brazil|Bolivia|Peru|Colombia|Panama|Costa Rica|Nicaragua|Honduras|El Salvador|Guatemala|Belize|Venezuela|Guyana|Suriname|France|Ecuador|Puerto Rico|Jamaica|Cuba|Zimbabwe|Botswana|Namibia|Senegal|Mali|Mauritania|Benin|Niger|Nigeria|Cameroon|Togo|Ghana|Côte d'Ivoire|Guinea|Guinea-Bissau|Liberia|Sierra Leone|Burkina Faso|Central African Rep.|Congo|Gabon|Eq. Guinea|Zambia|Malawi|Mozambique|eSwatini|Angola|Burundi|Israel|Lebanon|Madagascar|Palestine|Gambia|Tunisia|Algeria|Jordan|United Arab Emirates|Qatar|Kuwait|Iraq|Oman|Vanuatu|Cambodia|Thailand|Laos|Myanmar|Vietnam|North Korea|South Korea|Mongolia|India|Bangladesh|Bhutan|Nepal|Pakistan|Afghanistan|Tajikistan|Kyrgyzstan|Turkmenistan|Iran|Syria|Armenia|Sweden|Belarus|Ukraine|Poland|Austria|Hungary|Moldova|Romania|Lithuania|Latvia|Estonia|Germany|Bulgaria|Greece|Turkey|Albania|Croatia|Switzerland|Luxembourg|Belgium|Netherlands|Portugal|Spain|Ireland|New Caledonia|Solomon Is.|New Zealand|Australia|Sri Lanka|China|Taiwan|Italy|Denmark|United Kingdom|Iceland|Azerbaijan|Georgia|Philippines|Malaysia|Brunei|Slovenia|Finland|Slovakia|Czechia|Eritrea|Japan|Paraguay|Yemen|Saudi Arabia|N. Cyprus|Cyprus|Morocco|Egypt|Libya|Ethiopia|Djibouti|Somaliland|Uganda|Rwanda|Bosnia and Herz.|Macedonia|Serbia|Montenegro|Kosovo|Trinidad and Tobago|S. Sudan";
+const AD_COUNTRY_ALIASES = { "usa": AD_US, "us": AD_US, "u.s.a.": AD_US, "u.s.": AD_US, "united states": AD_US, "america": AD_US, "uk": "United Kingdom", "england": "United Kingdom", "scotland": "United Kingdom", "wales": "United Kingdom", "northern ireland": "United Kingdom", "great britain": "United Kingdom", "uae": "United Arab Emirates", "czech republic": "Czechia", "dominican republic": "Dominican Rep.", "bosnia and herzegovina": "Bosnia and Herz.", "south sudan": "S. Sudan", "central african republic": "Central African Rep.", "democratic republic of the congo": "Dem. Rep. Congo", "drc": "Dem. Rep. Congo", "republic of the congo": "Congo", "ivory coast": "Côte d'Ivoire", "cote d'ivoire": "Côte d'Ivoire", "equatorial guinea": "Eq. Guinea", "swaziland": "eSwatini", "falkland islands": "Falkland Is.", "western sahara": "W. Sahara", "solomon islands": "Solomon Is.", "burma": "Myanmar", "the bahamas": "Bahamas", "republic of korea": "South Korea", "korea": "South Korea", "türkiye": "Turkey", "turkiye": "Turkey", "holland": "Netherlands", "the netherlands": "Netherlands", "people's republic of china": "China", "prc": "China" };
+let _adCtry = null;
+function adCountryName(seg) {
+  if (!_adCtry) {
+    _adCtry = {};
+    AD_COUNTRY_LIST.split("|").forEach(n => { if (n !== "Georgia") _adCtry[n.toLowerCase().replace(/\./g, "")] = n; });
+    Object.keys(AD_COUNTRY_ALIASES).forEach(k => { _adCtry[k.replace(/\./g, "")] = AD_COUNTRY_ALIASES[k]; });
+  }
+  const k = String(seg || "").trim().toLowerCase().replace(/\./g, "");
+  return _adCtry[k] || null;
+}
+const adCountryLabel = c => c === AD_US ? "United States" : (c || "");
+
+// Equal Earth projection, drawn to the same 975-wide frame as the U.S. map.
+function adEqualEarth(lon, lat) {
+  const R = Math.PI / 180, A1 = 1.340264, A2 = -0.081106, A3 = 0.000893, A4 = 0.003796;
+  const th = Math.asin(Math.sqrt(3) / 2 * Math.sin(lat * R)), t2 = th * th, t6 = t2 * t2 * t2;
+  return [2 * Math.sqrt(3) * lon * R * Math.cos(th) / (3 * (9 * A4 * t6 * t2 + 7 * A3 * t6 + 3 * A2 * t2 + A1)), th * (A1 + A2 * t2 + t6 * (A3 + A4 * t2))];
+}
+const AD_WORLD = (() => { const e = adEqualEarth(180, 0), top = adEqualEarth(0, 84)[1], bot = adEqualEarth(0, -57)[1], k = 487.5 / e[0]; return { k, top, h: (top - bot) * k }; })();
+function adWorldXY(lon, lat) { const p = adEqualEarth(lon, lat); return [487.5 + p[0] * AD_WORLD.k, (AD_WORLD.top - p[1]) * AD_WORLD.k]; }
+// Rings that cross the 180-degree line (Russia, Fiji) would draw a streak across the whole map, so each is unwrapped
+// into one continuous ring, then cut at +180 or -180 with the overflow drawn again on the other edge.
+function adUnwrap(pts) {
+  const out = [[pts[0][0], pts[0][1]]];
+  for (let i = 1; i < pts.length; i++) { let lon = pts[i][0]; const prev = out[i - 1][0]; while (lon - prev > 180) lon -= 360; while (lon - prev < -180) lon += 360; out.push([lon, pts[i][1]]); }
+  return out;
+}
+function adClipLon(pts, lim, keepBelow) {
+  const inside = p => keepBelow ? p[0] <= lim : p[0] >= lim, out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], ia = inside(a), ib = inside(b);
+    if (ia) out.push(a);
+    if (ia !== ib) { const t = (lim - a[0]) / (b[0] - a[0]); out.push([lim, a[1] + t * (b[1] - a[1])]); }
+  }
+  return out;
+}
+function adWorldRings(pts) {
+  const u = adUnwrap(pts);
+  let lo = 1e9, hi = -1e9;
+  u.forEach(p => { if (p[0] < lo) lo = p[0]; if (p[0] > hi) hi = p[0]; });
+  if (hi > 180) return [adClipLon(u, 180, true), adClipLon(u.map(p => [p[0] - 360, p[1]]), -180, false)];
+  if (lo < -180) return [adClipLon(u, -180, false), adClipLon(u.map(p => [p[0] + 360, p[1]]), 180, true)];
+  return [u];
+}
+function adWorldPaths(topo) {
+  const tr = topo.transform, sc = tr.scale, tl = tr.translate;
+  const arcs = topo.arcs.map(a => { let x = 0, y = 0; return a.map(p => { x += p[0]; y += p[1]; return [x * sc[0] + tl[0], y * sc[1] + tl[1]]; }); });
+  const ring = idxs => { const out = []; idxs.forEach(i => { const a = i < 0 ? arcs[~i].slice().reverse() : arcs[i]; a.forEach((p, j) => { if (j || !out.length) out.push(p); }); }); return out; };
+  return topo.objects.countries.geometries.filter(g => g.properties.name !== "Antarctica").map(g => {
+    const polys = g.type === "Polygon" ? [g.arcs] : g.arcs;
+    let d = "";
+    polys.forEach(pl => pl.forEach(r => {
+      adWorldRings(ring(r)).forEach(rg => { if (rg.length > 2) d += "M" + rg.map(p => { const q = adWorldXY(p[0], p[1]); return q[0].toFixed(1) + "," + q[1].toFixed(1); }).join("L") + "Z"; });
+    }));
+    return { name: g.properties.name, d };
+  });
+}
+let _adWorldPromise = null;
+function adLoadWorld() {
+  if (!_adWorldPromise) {
+    _adWorldPromise = fetch("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json")
+      .then(r => { if (!r.ok) throw new Error("world outlines " + r.status); return r.json(); })
+      .then(adWorldPaths)
+      .catch(e => { _adWorldPromise = null; throw e; });
+  }
+  return _adWorldPromise;
+}
+
 // City, state and ZIP from the address text. Google's address picker writes "123 Main St, Tampa, FL 33602, USA".
 function adParseAddress(addr) {
   const a = String(addr || "").trim();
-  const out = { city: null, state: null, zip: null, zip3: null, outside: false };
+  const out = { city: null, state: null, zip: null, zip3: null, outside: false, country: null };
   if (!a) return out;
-  if (addressRegion(a) === "ca") { out.outside = true; return out; }
   const parts = a.split(",").map(s => s.trim()).filter(Boolean);
+  const named = parts.length ? adCountryName(parts[parts.length - 1]) : null;
+  if (named && named !== AD_US) { out.outside = true; out.country = named; return out; }
+  if (addressRegion(a) === "ca") { out.outside = true; out.country = "Canada"; return out; }
   for (let i = parts.length - 1; i >= 0 && !out.state; i--) {
     const m = parts[i].match(/^(?:(.+?)\s+)?([A-Za-z]{2})\s+(\d{5})(?:-\d{4})?$/);
     if (m && US_STATE_CODES.has(m[2].toUpperCase())) { out.state = m[2].toUpperCase(); out.zip = m[3]; out.city = m[1] || (i > 0 ? parts[i - 1] : null); }
@@ -29539,9 +29613,16 @@ function adParseAddress(addr) {
     const zs = a.match(/\b\d{5}\b/g);
     if (zs) out.zip = zs[zs.length - 1];
   }
+  if (!out.state) {
+    for (let i = parts.length - 1; i >= 0 && !out.state; i--) {
+      const nm = AD_NAME_TO_STATE[parts[i].replace(/\s+\d{5}(?:-\d{4})?$/, "").trim()];
+      if (nm) { out.state = nm; out.city = i > 0 ? parts[i - 1] : null; }
+    }
+  }
   if (out.zip) out.zip3 = out.zip.slice(0, 3);
   if (!out.state && out.zip3) out.state = zip3ToState(parseInt(out.zip3, 10));
   if (out.city && /\d/.test(out.city)) out.city = null;
+  if (out.state) out.country = AD_US;
   return out;
 }
 
@@ -29559,20 +29640,22 @@ function adAgo(d) {
   return adFmtDate(d);
 }
 const adInitial = n => (String(n || "?").trim()[0] || "?").toUpperCase();
-function adCityLine(u) { const p = adParseAddress(u.address); return p.city ? (p.state ? p.city + ", " + p.state : p.city) : (p.state || ""); }
+function adCityLine(u) { const p = adParseAddress(u.address); if (p.outside) return adCountryLabel(p.country); return p.city ? (p.state ? p.city + ", " + p.state : p.city) : (p.state || ""); }
 
 // Counts for the map. One pass over the users that pass the filters.
 function adMapData(users, who, source) {
-  const byState = {}, areas = {};
-  let outside = 0, noAddr = 0, noZip = 0, shown = 0;
+  const byState = {}, areas = {}, byCountry = {};
+  let outside = 0, noAddr = 0, unknown = 0, noZip = 0, shown = 0;
   const bump = (o, city) => { o.n++; if (city) { const k = city.toLowerCase(); o.cities[k] = o.cities[k] || { name: city, n: 0 }; o.cities[k].n++; } };
   users.forEach(u => {
     if (who === "paid" && !adIsPaid(u)) return;
     if (source !== "all" && (u.referred_by || "") !== source) return;
     shown++;
+    if (!String(u.address || "").trim()) { noAddr++; return; }
     const p = adParseAddress(u.address), paid = adIsPaid(u) ? 1 : 0;
+    if (p.country) { const c = byCountry[p.country] = byCountry[p.country] || { key: p.country, n: 0, paid: 0, cities: {} }; bump(c, p.city); c.paid += paid; }
     if (p.outside) { outside++; return; }
-    if (!p.state) { noAddr++; return; }
+    if (!p.state) { if (!p.country) unknown++; return; }
     const s = byState[p.state] = byState[p.state] || { key: p.state, n: 0, paid: 0, cities: {} };
     bump(s, p.city); s.paid += paid;
     const pt = p.zip3 ? adZip3Point(p.zip3) : null;
@@ -29582,12 +29665,14 @@ function adMapData(users, who, source) {
   });
   const top = o => Object.values(o.cities).sort((x, y) => y.n - x.n);
   const states = Object.values(byState).sort((x, y) => y.n - x.n);
+  const countries = Object.values(byCountry).sort((x, y) => y.n - x.n);
   const areaList = Object.values(areas).sort((x, y) => y.n - x.n).map(a => {
     const cs = top(a), lead = cs[0] ? cs[0].name : (AD_STATE_NAMES[a.state] || a.state) + " " + a.key + "xx";
     return { ...a, label: (cs.length > 1 ? lead + " area" : lead) + ", " + a.state, cityList: cs };
   });
   states.forEach(s => { s.cityList = top(s); });
-  return { states, areas: areaList, outside, noAddr, noZip, shown };
+  countries.forEach(c => { c.cityList = top(c); });
+  return { states, areas: areaList, countries, outside, noAddr, unknown, noZip, shown };
 }
 
 function AdPlanPill({ u }) { const p = adPlan(u); return <span className={"ad-pill" + (p === "pro" ? " pro" : p === "plus" ? " plus" : "")}>{p}</span>; }
@@ -29965,26 +30050,34 @@ function AdGrowth({ users, agents, redemptions, sends, filterSource }) {
 
 // ── Map ──────────────────────────────────────────────────────────────────────
 function AdMap({ users }) {
+  const [scope, setScope] = useState("us");
   const [mode, setMode] = useState("states");
   const [who, setWho] = useState("all");
   const [source, setSource] = useState("all");
   const [zoom, setZoom] = useState("all");
   const [sel, setSel] = useState(null);
   const [shapes, setShapes] = useState(null);
+  const [worldShapes, setWorldShapes] = useState(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const world = scope === "world";
   useEffect(() => {
     let on = true;
     setFailed(false);
-    adLoadStates().then(s => { if (on) setShapes(s); }).catch(() => { if (on) setFailed(true); });
+    (world ? adLoadWorld() : adLoadStates()).then(s => { if (on) (world ? setWorldShapes : setShapes)(s); }).catch(() => { if (on) setFailed(true); });
     return () => { on = false; };
-  }, [attempt]);
+  }, [attempt, world]);
   const sources = useMemo(() => Array.from(new Set(users.map(u => u.referred_by).filter(Boolean))).sort(), [users]);
   const data = useMemo(() => adMapData(users, who, source), [users, who, source]);
   const stateMap = useMemo(() => Object.fromEntries(data.states.map(s => [s.key, s])), [data]);
+  const countryMap = useMemo(() => Object.fromEntries(data.countries.map(c => [c.key.toLowerCase().replace(/\./g, ""), c])), [data]);
   const maxState = Math.max(1, ...data.states.map(s => s.n));
-  const shade = n => !n ? "#EFE8DA" : ["#D3E2D6", "#A5C6B0", "#6C9F85", "#3E7360", "#234A3D"][Math.min(4, Math.floor(n / maxState * 5))];
+  const maxCountry = Math.max(1, ...data.countries.map(c => c.n));
+  const ramp = ["#D3E2D6", "#A5C6B0", "#6C9F85", "#3E7360", "#234A3D"];
+  const shade = n => !n ? "#EFE8DA" : ramp[Math.min(4, Math.floor(n / maxState * 5))];
+  const shadeWorld = n => !n ? "#EFE8DA" : ramp[Math.min(4, Math.floor(Math.log(n + 1) / Math.log(maxCountry + 1) * 5))];
   const vb = useMemo(() => {
+    if (world) return [0, 0, 975, AD_WORLD.h];
     if (zoom === "all" || !shapes) return [0, 0, 975, 610];
     const sh = shapes.find(s => s.abbr === zoom);
     if (!sh) return [0, 0, 975, 610];
@@ -29995,19 +30088,30 @@ function AdMap({ users }) {
     const ar = 975 / 610;
     if (w / h < ar) { const nw = h * ar; x0 -= (nw - w) / 2; w = nw; } else { const nh = w / ar; y0 -= (nh - h) / 2; h = nh; }
     return [x0, y0, w, h];
-  }, [zoom, shapes]);
+  }, [zoom, shapes, world]);
   const f = vb[2] / 975;
   const selState = sel && sel.t === "state" ? stateMap[sel.k] : null;
   const selArea = sel && sel.t === "area" ? data.areas.find(a => a.key === sel.k) : null;
+  const selCountry = sel && sel.t === "country" ? data.countries.find(c => c.key === sel.k) : null;
   const info = selState ? { title: AD_STATE_NAMES[selState.key] || selState.key, n: selState.n, paid: selState.paid, cities: selState.cityList }
-    : selArea ? { title: selArea.label, n: selArea.n, paid: selArea.paid, cities: selArea.cityList } : null;
-  const maxRows = mode === "states" ? data.states : data.areas;
+    : selArea ? { title: selArea.label, n: selArea.n, paid: selArea.paid, cities: selArea.cityList }
+    : selCountry ? { title: adCountryLabel(selCountry.key), n: selCountry.n, paid: selCountry.paid, cities: selCountry.cityList } : null;
+  const rows = world ? data.countries : mode === "states" ? data.states : data.areas;
+  const rowType = world ? "country" : mode === "states" ? "state" : "area";
+  const rowName = r => world ? adCountryLabel(r.key) : mode === "states" ? (AD_STATE_NAMES[r.key] || r.key) : r.label;
+  const shown = world ? worldShapes : shapes;
+  const line = (label, n) => <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>{label}</span><b>{n}</b></div>;
   return (
     <div className="ad-gap">
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-        <div className="ad-seg" style={{ minWidth: 190 }} role="radiogroup" aria-label="Map detail">
-          {[["states", "States"], ["cities", "Cities"]].map(([k, l]) => <button key={k} role="radio" aria-checked={mode === k} className={mode === k ? "on" : ""} onClick={() => { setMode(k); setSel(null); }}>{l}</button>)}
+        <div className="ad-seg" style={{ minWidth: 190 }} role="radiogroup" aria-label="Map area">
+          {[["us", "U.S."], ["world", "World"]].map(([k, l]) => <button key={k} role="radio" aria-checked={scope === k} className={scope === k ? "on" : ""} onClick={() => { setScope(k); setSel(null); }}>{l}</button>)}
         </div>
+        {!world && (
+          <div className="ad-seg" style={{ minWidth: 190 }} role="radiogroup" aria-label="Map detail">
+            {[["states", "States"], ["cities", "Cities"]].map(([k, l]) => <button key={k} role="radio" aria-checked={mode === k} className={mode === k ? "on" : ""} onClick={() => { setMode(k); setSel(null); }}>{l}</button>)}
+          </div>
+        )}
         <div className="ad-seg" style={{ minWidth: 190 }} role="radiogroup" aria-label="Which users">
           {[["all", "All users"], ["paid", "Paid"]].map(([k, l]) => <button key={k} role="radio" aria-checked={who === k} className={who === k ? "on" : ""} onClick={() => { setWho(k); setSel(null); }}>{l}</button>)}
         </div>
@@ -30015,7 +30119,7 @@ function AdMap({ users }) {
           <option value="all">All sources</option>
           {sources.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        {mode === "cities" && (
+        {!world && mode === "cities" && (
           <select className="ad-field" style={{ width: "auto", minWidth: 150 }} aria-label="Zoom to a state" value={zoom} onChange={e => setZoom(e.target.value)}>
             <option value="all">Whole U.S.</option>
             {data.states.map(s => <option key={s.key} value={s.key}>{AD_STATE_NAMES[s.key] || s.key}</option>)}
@@ -30025,9 +30129,16 @@ function AdMap({ users }) {
       <div className="ad-map">
         <div className="ad-gap" style={{ gap: 10 }}>
           <div className="ad-card" style={{ background: "#fff" }}>
-            {shapes ? (
+            {shown ? (
               <svg viewBox={vb.join(" ")} style={{ width: "100%", height: "auto", display: "block" }} role="img" aria-label="Map of where users live. The list next to it has the same numbers.">
-                {shapes.map(s => {
+                {world ? shown.map(s => {
+                  const c = countryMap[s.name.toLowerCase().replace(/\./g, "")], n = c ? c.n : 0, on = sel && sel.t === "country" && c && sel.k === c.key;
+                  return (
+                    <path key={s.name} d={s.d} fill={shadeWorld(n)} stroke={on ? "#C16140" : "#fff"} strokeWidth={on ? 1.6 : 0.5} strokeLinejoin="round" style={{ cursor: c ? "pointer" : "default" }} onClick={() => c && setSel({ t: "country", k: c.key })}>
+                      <title>{adCountryLabel(s.name)}{n ? ": " + n + " user" + (n === 1 ? "" : "s") : ""}</title>
+                    </path>
+                  );
+                }) : shown.map(s => {
                   const n = s.abbr && stateMap[s.abbr] ? stateMap[s.abbr].n : 0, on = sel && sel.t === "state" && sel.k === s.abbr;
                   return (
                     <path key={s.name} d={s.d} fill={mode === "states" ? shade(n) : (n ? "#E4DCCB" : "#EFE8DA")} stroke={on ? "#C16140" : "#fff"} strokeWidth={(on ? 2.4 : 0.9) * f} strokeLinejoin="round" style={{ cursor: s.abbr ? "pointer" : "default" }}
@@ -30036,7 +30147,7 @@ function AdMap({ users }) {
                     </path>
                   );
                 })}
-                {mode === "cities" && data.areas.slice().reverse().map(a => {
+                {!world && mode === "cities" && data.areas.slice().reverse().map(a => {
                   const p = adProject(a.pt[1], a.pt[0], a.state), r = (8 + Math.sqrt(a.n) * 4) * Math.pow(f, 0.7), on = sel && sel.t === "area" && sel.k === a.key;
                   return (
                     <g key={a.key} style={{ cursor: "pointer" }} onClick={() => setSel({ t: "area", k: a.key })}>
@@ -30045,7 +30156,7 @@ function AdMap({ users }) {
                     </g>
                   );
                 })}
-                {mode === "cities" && selArea && (() => {
+                {!world && mode === "cities" && selArea && (() => {
                   const p = adProject(selArea.pt[1], selArea.pt[0], selArea.state);
                   return <text x={p[0]} y={p[1] - (12 + Math.sqrt(selArea.n) * 4) * Math.pow(f, 0.7)} textAnchor="middle" fontSize={26 * f} fontWeight="700" fill="#234A3D" stroke="#fff" strokeWidth={5 * f} paintOrder="stroke" style={{ pointerEvents: "none" }}>{selArea.label}</text>;
                 })()}
@@ -30056,12 +30167,17 @@ function AdMap({ users }) {
               <div className="ad-empty" style={{ padding: "60px 16px" }}><div className="ad-spin" style={{ margin: "0 auto 10px" }} />Loading map…</div>
             )}
           </div>
-          {mode === "states" && shapes && (
+          {!world && mode === "states" && shapes && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#6B635A" }} aria-hidden="true">
-              <span>1</span>{["#D3E2D6", "#A5C6B0", "#6C9F85", "#3E7360", "#234A3D"].map(c => <i key={c} style={{ width: 28, height: 10, background: c, borderRadius: 2, display: "inline-block" }} />)}<span>{maxState}</span><span style={{ marginLeft: 6 }}>users in a state</span>
+              <span>1</span>{ramp.map(c => <i key={c} style={{ width: 28, height: 10, background: c, borderRadius: 2, display: "inline-block" }} />)}<span>{maxState}</span><span style={{ marginLeft: 6 }}>users in a state</span>
             </div>
           )}
-          {mode === "cities" && <div className="ad-mute" style={{ whiteSpace: "normal" }}>Each bubble is a ZIP-code area (the first three digits), placed at its middle. Nothing on this page points to a street.</div>}
+          {world && worldShapes && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#6B635A" }} aria-hidden="true">
+              <span>1</span>{ramp.map(c => <i key={c} style={{ width: 28, height: 10, background: c, borderRadius: 2, display: "inline-block" }} />)}<span>{maxCountry}</span><span style={{ marginLeft: 6 }}>users in a country</span>
+            </div>
+          )}
+          {!world && mode === "cities" && <div className="ad-mute" style={{ whiteSpace: "normal" }}>Each bubble is a ZIP-code area (the first three digits), placed at its middle. Nothing on this page points to a street.</div>}
           <div className="ad-card"><div className="ad-pad">
             {info ? (
               <>
@@ -30069,29 +30185,34 @@ function AdMap({ users }) {
                 <div style={{ fontSize: 13, marginTop: 2 }}>{info.n} user{info.n === 1 ? "" : "s"}, {info.paid} on a paid plan</div>
                 {info.cities.length > 0 && <div className="ad-mute" style={{ whiteSpace: "normal", marginTop: 4 }}>{info.cities.slice(0, 8).map(c => c.name + " " + c.n).join(", ")}{info.cities.length > 8 ? ", and " + (info.cities.length - 8) + " more" : ""}</div>}
               </>
-            ) : <div className="ad-mute" style={{ whiteSpace: "normal" }}>{mode === "states" ? "Tap a state or a row in the list to see the cities in it." : "Tap a bubble or a row in the list to see who is in that area."}</div>}
+            ) : <div className="ad-mute" style={{ whiteSpace: "normal" }}>{world ? "Tap a country or a row in the list to see its numbers." : mode === "states" ? "Tap a state or a row in the list to see the cities in it." : "Tap a bubble or a row in the list to see who is in that area."}</div>}
           </div></div>
         </div>
         <div className="ad-gap" style={{ gap: 10 }}>
           <div className="ad-card">
-            <div className="ad-pad" style={{ paddingBottom: 6 }}><div className="ad-sec" style={{ margin: 0 }}>{mode === "states" ? "States" : "Areas"} ({maxRows.length})</div></div>
-            {maxRows.length === 0 && <div className="ad-empty"><b>No addresses yet</b>Users who add a home address appear here.</div>}
-            {maxRows.slice(0, 40).map(r => {
-              const on = sel && sel.k === r.key && sel.t === (mode === "states" ? "state" : "area");
+            <div className="ad-pad" style={{ paddingBottom: 6 }}><div className="ad-sec" style={{ margin: 0 }}>{world ? "Countries" : mode === "states" ? "States" : "Areas"} ({rows.length})</div></div>
+            {rows.length === 0 && <div className="ad-empty"><b>No addresses yet</b>Users who add a home address appear here.</div>}
+            {rows.slice(0, 40).map(r => {
+              const on = sel && sel.k === r.key && sel.t === rowType;
               return (
-                <button key={r.key} className={"ad-row" + (on ? " sel" : "")} onClick={() => { setSel({ t: mode === "states" ? "state" : "area", k: r.key }); }}>
-                  <div className="ad-grow"><div className="ad-name">{mode === "states" ? (AD_STATE_NAMES[r.key] || r.key) : r.label}</div><div className="ad-bar" style={{ marginTop: 5 }}><i style={{ width: (r.n / (maxRows[0] ? maxRows[0].n : 1) * 100) + "%" }} /></div></div>
+                <button key={r.key} className={"ad-row" + (on ? " sel" : "")} onClick={() => setSel({ t: rowType, k: r.key })}>
+                  <div className="ad-grow"><div className="ad-name">{rowName(r)}</div><div className="ad-bar" style={{ marginTop: 5 }}><i style={{ width: (r.n / (rows[0] ? rows[0].n : 1) * 100) + "%" }} /></div></div>
                   <div style={{ textAlign: "right" }}><b>{r.n}</b><div className="ad-mute">{r.paid} paid</div></div>
                 </button>
               );
             })}
-            {maxRows.length > 40 && <div className="ad-row"><div className="ad-grow ad-mute">{maxRows.length - 40} more not listed</div></div>}
+            {rows.length > 40 && <div className="ad-row"><div className="ad-grow ad-mute">{rows.length - 40} more not listed</div></div>}
           </div>
           <div className="ad-card"><div className="ad-pad">
             <div className="ad-sec">Not on the map</div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>No address yet</span><b>{data.noAddr}</b></div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>Outside the U.S.</span><b>{data.outside}</b></div>
-            {mode === "cities" && <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>State only, no ZIP</span><b>{data.noZip}</b></div>}
+            {line("No address yet", data.noAddr)}
+            {line("Couldn't read the address", data.unknown)}
+            {!world && (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, padding: "3px 0" }}>
+                <span>Outside the U.S.{data.outside > 0 && <button className="ad-btn sm" style={{ marginLeft: 8 }} onClick={() => { setScope("world"); setSel(null); }}>See on world map</button>}</span><b>{data.outside}</b>
+              </div>
+            )}
+            {!world && mode === "cities" && line("State only, no ZIP", data.noZip)}
           </div></div>
         </div>
       </div>
