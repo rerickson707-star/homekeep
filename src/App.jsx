@@ -5023,6 +5023,10 @@ const LP_GLYPHS = {
   scale: <><path d="M12 3v18"/><path d="M5 21h14"/><path d="M5 7h14"/><path d="M5 7l-3 7a3 3 0 0 0 6 0z"/><path d="M19 7l-3 7a3 3 0 0 0 6 0z"/></>,
   search: <><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></>,
   clipboard: <><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 14l2 2 4-4"/></>,
+  camera: <><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></>,
+  check: <><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></>,
+  plus: <><path d="M12 5v14M5 12h14"/></>,
+  clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
   coins: <><circle cx="12" cy="12" r="9"/><path d="M14.5 9.2c-.4-.8-1.4-1.2-2.5-1.2-1.4 0-2.5.7-2.5 1.8 0 2.5 5 1.2 5 3.7 0 1.1-1.1 1.8-2.5 1.8-1.1 0-2.1-.4-2.5-1.3"/><path d="M12 6v2M12 16v2"/></>,
 };
 function LpGlyph({ name, size = 18 }) {
@@ -11695,9 +11699,9 @@ const PROJECT_STATUS_STYLE = {
 // stage, so older screens, reports and saved projects keep working. A project that has never been edited since this
 // feature has `photos` = null and is read from the old columns.
 const PROJECT_PHOTO_KINDS = [
-  { kind: "before",   legacy: "photo_before",   label: "Before",      short: "Before", emoji: "📷" },
-  { kind: "progress", legacy: "photo_progress", label: "In progress", short: "During", emoji: "🔨" },
-  { kind: "after",    legacy: "photo_after",    label: "After",       short: "After",  emoji: "✅" },
+  { kind: "before",   legacy: "photo_before",   label: "Before",      short: "Before", icon: "camera", hint: "How it looks now, before any work starts." },
+  { kind: "progress", legacy: "photo_progress", label: "In progress", short: "During", icon: "wrench", hint: "The work as it happens: demolition, framing, anything half done." },
+  { kind: "after",    legacy: "photo_after",    label: "After",       short: "After",  icon: "check",  hint: "The finished result. Until the work is done, add the latest shot." },
 ];
 const PROJECT_PHOTO_MAX = 8;   // per stage
 function projectPhotoList(p) {
@@ -11725,7 +11729,7 @@ function projectPhotoPreview(list, max) {
 }
 
 // Add photos from the library or the camera, several at a time, to each stage of a project.
-function ProjectPhotosEditor({ data, onChange, userId, status }) {
+function ProjectPhotosEditor({ data, onChange, userId, status, onSuggestStatus }) {
   const dataRef = useRef(data);
   dataRef.current = data;
   const sessionAdded = useRef(new Set());
@@ -11733,9 +11737,7 @@ function ProjectPhotosEditor({ data, onChange, userId, status }) {
   const [busyKind, setBusyKind] = useState(null);
   const [msg, setMsg] = useState("");
   const list = projectPhotoList(data);
-  const visible = PROJECT_PHOTO_KINDS.filter(k =>
-    projectPhotosOf(list, k.kind).length > 0 || k.kind === "before" ||
-    (k.kind === "progress" && status !== "Planning") || (k.kind === "after" && status !== "Planning"));
+  const visible = PROJECT_PHOTO_KINDS;   // every stage is always available; the project's status never hides one
 
   const commit = (next, removedUrl) => {
     const cur = dataRef.current;
@@ -11788,13 +11790,18 @@ function ProjectPhotosEditor({ data, onChange, userId, status }) {
       {visible.map(k => {
         const mine = projectPhotosOf(list, k.kind);
         const full = mine.length >= PROJECT_PHOTO_MAX;
-        const title = k.kind === "after" && status !== "Completed" ? "After (or latest so far)" : k.label;
+        // Suggest the matching status once a During or After photo is in and the status still says otherwise.
+        const suggest = mine.length > 0 && onSuggestStatus
+          ? (k.kind === "progress" && status === "Planning" ? "In Progress" : (k.kind === "after" && status !== "Completed" && status !== "On Hold" ? "Completed" : null))
+          : null;
         return (
           <div key={k.kind}>
-            <div style={{ display: "flex", alignItems: "baseline", gap: ".5rem", marginBottom: ".4rem" }}>
-              <span style={{ fontSize: ".82rem", fontWeight: 700, color: "var(--dark)" }}>{k.emoji} {title}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: ".5rem", marginBottom: ".15rem" }}>
+              <span style={{ color: "var(--pine)", display: "inline-flex" }}><LpGlyph name={k.icon} size={16}/></span>
+              <span style={{ fontSize: ".86rem", fontWeight: 700, color: "var(--dark)" }}>{k.short}</span>
               <span style={{ fontSize: ".74rem", color: "#6E665D" }}>{mine.length === 0 ? "No photos yet" : `${mine.length} photo${mine.length === 1 ? "" : "s"}`}</span>
             </div>
+            <div style={{ fontSize: ".76rem", color: "#6E665D", lineHeight: 1.45, margin: "0 0 .45rem 1.5rem" }}>{k.hint}</div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(88px,1fr))", gap: ".5rem" }}>
               {mine.map((ph, idx) => (
                 <div key={ph.url} style={{ position: "relative", borderRadius: 10, overflow: "hidden", aspectRatio: "1", background: "var(--cream2)" }}>
@@ -11806,17 +11813,47 @@ function ProjectPhotosEditor({ data, onChange, userId, status }) {
               {!full && (
                 <button type="button" disabled={busyKind === k.kind} onClick={() => inputs.current[k.kind]?.click()}
                   style={{ aspectRatio: "1", border: "2px dashed var(--stone)", borderRadius: 10, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: ".25rem", cursor: busyKind === k.kind ? "default" : "pointer", background: "var(--cream)", fontFamily: "inherit", padding: ".4rem" }}>
-                  <span style={{ fontSize: "1.3rem" }} aria-hidden="true">{busyKind === k.kind ? "⏳" : "＋"}</span>
+                  <span style={{ display: "flex" }} aria-hidden="true"><LpGlyph name={busyKind === k.kind ? "clock" : "plus"} size={22}/></span>
                   <span style={{ fontSize: ".72rem", fontWeight: 700, color: "#6E665D", textAlign: "center", lineHeight: 1.2 }}>{busyKind === k.kind ? "Adding…" : mine.length ? "Add more" : "Add photos"}</span>
                 </button>
               )}
             </div>
             <input ref={el => { inputs.current[k.kind] = el; }} type="file" accept={IMAGE_ACCEPT} multiple style={{ display: "none" }}
               onChange={e => { const fl = e.target.files; addFiles(k.kind, fl).finally(() => { try { e.target.value = ""; } catch { /* input already gone */ } }); }} />
+            {suggest && (
+              <div style={{ marginTop: ".5rem", display: "flex", flexWrap: "wrap", alignItems: "center", gap: ".4rem .7rem", fontSize: ".78rem", color: "#4A443D" }}>
+                <span>{suggest === "In Progress" ? "This project is still marked Planning." : "This project is not marked Completed."}</span>
+                <button type="button" onClick={() => onSuggestStatus(suggest)} style={{ background: "none", border: "1.5px solid var(--pine)", color: "var(--pine)", borderRadius: 8, padding: ".25rem .65rem", fontSize: ".76rem", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Mark as {suggest === "In Progress" ? "In progress" : "Completed"}</button>
+              </div>
+            )}
           </div>
         );
       })}
       {msg && <div role="status" style={{ fontSize: ".78rem", color: "#B0432B" }}>{msg}</div>}
+    </div>
+  );
+}
+
+const PROJECT_STATUS_HELP = {
+  "Planning":    "Not started yet. Getting quotes and deciding.",
+  "In Progress": "Work is underway.",
+  "Completed":   "The work is finished.",
+  "On Hold":     "Paused for now.",
+};
+// Four labeled choices instead of a dropdown, with a line that says what the chosen status means.
+function ProjectStatusPicker({ value, onChange }) {
+  return (
+    <div>
+      <div role="radiogroup" aria-label="Project status" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: ".4rem" }}>
+        {PROJECT_STATUSES.map(st => {
+          const on = value === st;
+          return (
+            <button key={st} type="button" role="radio" aria-checked={on} onClick={() => onChange(st)}
+              style={{ padding: ".6rem .5rem", borderRadius: 10, border: `1.5px solid ${on ? "var(--pine)" : "var(--stone)"}`, background: on ? "var(--pine)" : "var(--white)", color: on ? "#F4EDDF" : "var(--dark)", fontWeight: 700, fontSize: ".84rem", cursor: "pointer", fontFamily: "inherit" }}>{st === "In Progress" ? "In progress" : st}</button>
+          );
+        })}
+      </div>
+      <div style={{ fontSize: ".76rem", color: "#6E665D", marginTop: ".45rem", lineHeight: 1.45 }}>{PROJECT_STATUS_HELP[value] || ""}</div>
     </div>
   );
 }
@@ -11984,10 +12021,10 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
         );
       })()}
 
-      <div className="field"><label>Status</label><select value={data.status||"Planning"} onChange={e=>f("status",e.target.value)}>{PROJECT_STATUSES.map(s=><option key={s}>{s}</option>)}</select></div>
-      <div className="field"><label>Budget ($)</label><input type="number" value={data.budget||""} onChange={e=>f("budget",e.target.value)} placeholder="0" /></div>
+      <div className="field s2"><label>Status</label><ProjectStatusPicker value={status} onChange={v=>f("status",v)}/></div>
       <div className="field"><label>Start Date</label><input type="date" value={data.start_date||""} onChange={e=>f("start_date",e.target.value)} /></div>
       <div className="field"><label>End Date</label><input type="date" min={data.start_date||undefined} value={data.end_date||""} onChange={e=>f("end_date",e.target.value)} /></div>
+      <div className="field s2"><label>Budget ($)</label><input type="number" value={data.budget||""} onChange={e=>f("budget",e.target.value)} placeholder="0" /></div>
       <div className="field s2"><label>Description</label><textarea value={data.description||""} onChange={e=>f("description",e.target.value)} placeholder="What work is being done…" /></div>
       <div className="field s2"><label>Contractor</label>
         <ContractorPicker value={data.contractor_name||""} onChange={v=>f("contractor_name",v)} contractors={contractors} placeholder="General contractor or company"/>
@@ -11997,11 +12034,9 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
       {/* Before / During / After photo slots */}
       <div className="field s2">
         <label>Project Photos</label>
-        <ProjectPhotosEditor data={data} onChange={onChange} userId={userId} status={status}/>
+        <ProjectPhotosEditor data={data} onChange={onChange} userId={userId} status={status} onSuggestStatus={v=>f("status",v)}/>
         <div style={{fontSize:".72rem",color:"#6E665D",marginTop:".6rem",lineHeight:1.5}}>
-          {status==="Planning" ? "Add Before photos now. Come back to add progress and after shots as work proceeds." :
-           status==="In Progress" ? "Document progress as work happens. Add an After (or latest) photo any time to get an AI before and after review." :
-           "Add several angles of each stage. Choose photos from your library or take new ones."}
+          Add photos to any stage at any time, from your library or the camera. With a Before and an After photo, Plus and Pro can compare them and sharpen the return estimate.
         </div>
       </div>
     </div>
