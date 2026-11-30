@@ -8051,7 +8051,108 @@ function AssetPicker({ assetId, assetName, onChange, assets=[] }) {
     </div>
   );
 }
-function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=[], people=[] }) {
+// Photos and PDFs on a task: take a photo or choose files, several at a time. Nothing is attached to the task until it is saved.
+function TaskFilesEditor({ data, onChange, userId, planData }) {
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const sessionAdded = useRef(new Set());
+  const camRef = useRef(null);
+  const fileRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const list = taskFileList(data);
+  const maxMB = planData?.maxFileMB ?? 50;
+
+  const commit = (next, removedUrl, addedUrls) => {
+    const cur = dataRef.current;
+    let removed = cur._removedFiles || [];
+    let added = cur._addedFiles || [];
+    if (removedUrl) {
+      if (sessionAdded.current.has(removedUrl)) added = added.filter(u => u !== removedUrl);
+      else removed = [...removed, removedUrl];
+    }
+    if (addedUrls && addedUrls.length) added = [...added, ...addedUrls];
+    onChange({ ...cur, attachments: next, _removedFiles: removed, _addedFiles: added });
+  };
+
+  const addFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const room = TASK_FILES_MAX - taskFileList(dataRef.current).length;
+    if (room <= 0) { setMsg(`Up to ${TASK_FILES_MAX} photos and files per task.`); return; }
+    const take = files.slice(0, room);
+    setMsg(""); setBusy(true);
+    const added = [];
+    let failure = "";
+    for (let i = 0; i < take.length; i++) {
+      try {
+        let file = await prepareImageFile(take[i]);
+        const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+        const isImage = !isPdf && (file.type || "").startsWith("image/");
+        if (!isPdf && !isImage) throw new Error("Please choose a photo or a PDF.");
+        if (file.size > maxMB * 1024 * 1024) throw new Error(`A file is over ${maxMB}MB on your plan.`);
+        const blob = isImage ? await compressPhoto(file) : file;
+        if (!(await storageHasRoom(blob.size))) throw new Error("Your storage is full. Delete files you no longer need or upgrade for more space.");
+        const path = `${userId}/task-${dataRef.current.id || "new"}-${Date.now()}-${i}.${isPdf ? "pdf" : "jpg"}`;
+        const { error: upErr } = await supabase.storage.from("expense-files").upload(path, blob, { contentType: isPdf ? "application/pdf" : "image/jpeg" });
+        if (upErr) throw new Error("Upload failed. Check your connection and try again.");
+        notifyStorageChanged();
+        const { data: pub } = supabase.storage.from("expense-files").getPublicUrl(path);
+        const url = pub.publicUrl + "?t=" + Date.now();
+        sessionAdded.current.add(url);
+        added.push({ url, name: String(file.name || (isPdf ? "document.pdf" : "photo.jpg")).slice(0, 80), kind: isPdf ? "pdf" : "image", size: blob.size });
+      } catch (e) { failure = e?.message || "Couldn't add that file."; }
+    }
+    setBusy(false);
+    if (added.length) commit([...taskFileList(dataRef.current), ...added], null, added.map(x => x.url));
+    if (failure) setMsg(files.length > take.length ? `${failure} Up to ${TASK_FILES_MAX} per task.` : failure);
+    else if (files.length > take.length) setMsg(`Added ${take.length}. Up to ${TASK_FILES_MAX} per task.`);
+  };
+
+  const removeOne = (item) => {
+    commit(taskFileList(dataRef.current).filter(x => x !== item), item.url);
+    if (sessionAdded.current.has(item.url)) removeStoredFiles([item.url]);   // never saved, so nothing else refers to it
+  };
+
+  const btn = { background: "var(--white)", border: "1.5px solid var(--stone)", borderRadius: 10, padding: ".55rem .9rem", fontSize: ".8rem", fontWeight: 700, color: "var(--pine)", cursor: busy ? "default" : "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: ".4rem", opacity: busy ? .6 : 1 };
+  return (
+    <div className="field s2">
+      <label>Photos and files <span style={{fontWeight:400,color:"#8A8178"}}>(optional)</span></label>
+      {list.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(88px,1fr))", gap: ".5rem", marginBottom: ".6rem" }}>
+          {list.map((it, idx) => (
+            <div key={it.url} style={{ position: "relative", borderRadius: 10, overflow: "hidden", aspectRatio: "1", background: "var(--cream2)", border: "1px solid var(--stone)" }}>
+              {it.kind === "pdf" ? (
+                <StoredLink url={it.url} style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: ".3rem", width: "100%", height: "100%", padding: ".4rem", boxSizing: "border-box", textDecoration: "none", color: "var(--pine)" }}>
+                  <PaperclipIcon size={22}/>
+                  <span style={{ fontSize: ".68rem", fontWeight: 700, lineHeight: 1.2, textAlign: "center", wordBreak: "break-word", maxHeight: "2.6em", overflow: "hidden" }}>{it.name || "PDF"}</span>
+                </StoredLink>
+              ) : (
+                <SImg src={it.url} alt={it.name || `Photo ${idx + 1}`} onClick={() => openStoredFile(it.url)} style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", cursor: "pointer" }}/>
+              )}
+              <button type="button" onClick={() => removeOne(it)} aria-label={`Remove ${it.name || "file " + (idx + 1)}`}
+                style={{ position: "absolute", top: 4, right: 4, background: "rgba(0,0,0,.6)", color: "#fff", border: "none", borderRadius: 8, width: 28, height: 28, fontSize: ".75rem", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {list.length < TASK_FILES_MAX && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: ".5rem" }}>
+          <button type="button" disabled={busy} onClick={() => camRef.current?.click()} style={btn}><LpGlyph name="camera" size={16}/>Take photo</button>
+          <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} style={btn}><PaperclipIcon size={16}/>{list.length ? "Add more" : "Add photos or PDF"}</button>
+        </div>
+      )}
+      <input ref={camRef} type="file" accept={IMAGE_ACCEPT} capture="environment" style={{ display: "none" }}
+        onChange={e => { const fl = e.target.files; addFiles(fl).finally(() => { try { e.target.value = ""; } catch { /* input already gone */ } }); }} />
+      <input ref={fileRef} type="file" accept={IMAGE_ACCEPT + ",.pdf"} multiple style={{ display: "none" }}
+        onChange={e => { const fl = e.target.files; addFiles(fl).finally(() => { try { e.target.value = ""; } catch { /* input already gone */ } }); }} />
+      <div style={{ fontSize: ".72rem", color: "#8A8178", marginTop: ".4rem" }}>{busy ? "Adding…" : `Up to ${TASK_FILES_MAX} per task. JPG, PNG, HEIC or PDF, up to ${maxMB}MB each.`}</div>
+      {msg && <div role="status" style={{ fontSize: ".78rem", color: "#B0432B", marginTop: ".3rem" }}>{msg}</div>}
+    </div>
+  );
+}
+
+function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=[], people=[], userId }) {
   const f = (k,v) => onChange({...data,[k]:v});
   const canRecur = planData?.recurring === "full";
   const basicIntervals = ["","monthly","annually"];
@@ -8175,6 +8276,7 @@ function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=
           </div>
         );
       })()}
+      {userId && <TaskFilesEditor data={data} onChange={onChange} userId={userId} planData={planData}/>}
       <div className="field s2"><label>Notes</label><textarea rows={parseChecklist(data.notes).items.length ? 8 : 3} value={data.notes||""} onChange={e=>f("notes",e.target.value)} placeholder="Details, part numbers, access instructions…" /></div>
     </div>
   );
@@ -15261,12 +15363,35 @@ async function writeTaskWithFallback(payload, run) {
     : used > 0 && !("assignee_ids" in variants[used]) && (payload.assignee_ids || []).length > 1 ? ", but only the first person was assigned" : "";
   return { res, used, sent: variants[used] || payload, lost };
 }
+// ─── TASK PHOTOS AND FILES ────────────────────────────────────────────────────
+// A task keeps up to TASK_FILES_MAX photos and PDFs in tasks.attachments, a list of {url, name, kind, size}.
+// They are saved in a second step after the task itself, so a database that does not have the column yet still saves the task.
+const TASK_FILES_MAX = 8;
+const taskFileList = (d) => Array.isArray(d?.attachments) ? d.attachments.filter(x => x && typeof x.url === "string" && x.url) : [];
+function removeStoredFiles(urls) {
+  const paths = (urls || []).map(storagePathFromUrl).filter(Boolean);
+  if (paths.length) supabase.storage.from("expense-files").remove(paths).then(() => notifyStorageChanged(), () => {});
+}
+// A task form was closed without saving: files added in that session were never attached to anything.
+function discardUnsavedTaskFiles(d) { removeStoredFiles(d?._addedFiles); }
+// Writes the file list for a task that was just saved. Returns { ok, saved, list }.
+async function saveTaskFiles(taskId, propertyId, data, originalList) {
+  const list = taskFileList(data);
+  const removed = data?._removedFiles || [];
+  const same = JSON.stringify((originalList || []).map(x => x.url)) === JSON.stringify(list.map(x => x.url));
+  if (same && !removed.length) return { ok: true, saved: false, list };
+  const { error } = await supabase.from("tasks").update({ attachments: list.length ? list : null }).eq("id", taskId).eq("property_id", propertyId);
+  if (error) { removeStoredFiles(data?._addedFiles); return { ok: false, saved: false, list }; }
+  removeStoredFiles(removed);
+  return { ok: true, saved: true, list };
+}
 // Fields the task form carries, shaped for saving. Assignment is only sent when the form has it.
 function taskFormPayload(d) {
   const payload = { ...d, asset_id: d.asset_id || null, cost: d.cost === "" || d.cost == null ? null : Number(d.cost) };
   if (Array.isArray(d.assignee_ids)) { payload.assignee_ids = d.assignee_ids; payload.assigned_to = d.assignee_ids[0] || null; }
   else if ("assigned_to" in d) payload.assigned_to = d.assigned_to || null;
   delete payload.assigned_by; delete payload.assigned_at;
+  delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
   return payload;
 }
 
@@ -15337,6 +15462,14 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     return () => document.removeEventListener("mousedown", h);
   }, [showCatFilter]);
 
+  // After the task itself is saved: attach its photos and files. A failure here never undoes the task.
+  const saveFilesFor = async (taskId, data, original) => {
+    const r = await saveTaskFiles(taskId, propertyId, data, original);
+    if (r.ok && r.saved) setTasks(prev => prev.map(t => t.id === taskId ? { ...t, attachments: r.list.length ? r.list : null } : t));
+    if (!r.ok) toast("The task was saved, but its photos and files could not be saved yet.", "error");
+  };
+  const closeTaskModal = () => { discardUnsavedTaskFiles(editData); setModal(false); };
+
   const save = async () => {
     if(!editData.title?.trim()) { toast("Please enter a task title","error"); return; }
     // Reject a negative cost outright rather than silently rewriting it —
@@ -15351,6 +15484,8 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       asset_id: editData.asset_id || null,
       cost,
     };
+    // Photos and files are saved in a second step after the task (see saveTaskFiles).
+    delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
     // Only send assigned_to when the form actually carries it, so accounts that
     // have not had the shared-tasks SQL applied yet keep working unchanged.
     if (Array.isArray(editData.assignee_ids)) { payload.assignee_ids = editData.assignee_ids; payload.assigned_to = editData.assignee_ids[0] || null; }
@@ -15384,19 +15519,20 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     const noteMsg = (used, ok) => { const a = noteMsg0(used, ok); return timeLost(used) ? (a === ok ? ok + ", but the " + lostWhat(used) + " could not be saved yet" : a + " and the " + lostWhat(used) + " could not be saved yet") : a; };
     if(editId) {
       const { res, used } = await attempt((pl) => supabase.from("tasks").update(pl).eq("id",editId).eq("property_id",propertyId));
-      if(!res.error) { setTasks(tasks.map(t=>t.id===editId?{...t,...variants[used],id:editId}:t)); pingNotifications(); const m = noteMsg(used, "Task updated"); toast(used === 0 ? "Task updated ✓" : m, m.includes(", but") ? "error" : undefined); }
-      else toast("Error saving","error");
+      if(!res.error) { setTasks(tasks.map(t=>t.id===editId?{...t,...variants[used],id:editId}:t)); pingNotifications(); const m = noteMsg(used, "Task updated"); toast(used === 0 ? "Task updated ✓" : m, m.includes(", but") ? "error" : undefined); await saveFilesFor(editId, editData, taskFileList(tasks.find(t=>t.id===editId))); }
+      else { toast("Error saving","error"); discardUnsavedTaskFiles(editData); }
     } else {
       const { res, used } = await attempt((pl) => supabase.from("tasks").insert([{...pl,user_id:userId,property_id:propertyId}]).select());
-      if(!res.error&&res.data) { setTasks([...tasks,res.data[0]]); pingNotifications(); const m = noteMsg(used, "Task added"); toast(used === 0 ? "Task added ✓" : m, m.includes(", but") ? "error" : undefined); }
-      else toast("Error adding","error");
+      if(!res.error&&res.data) { setTasks([...tasks,res.data[0]]); pingNotifications(); const m = noteMsg(used, "Task added"); toast(used === 0 ? "Task added ✓" : m, m.includes(", but") ? "error" : undefined); await saveFilesFor(res.data[0].id, editData, []); }
+      else { toast("Error adding","error"); discardUnsavedTaskFiles(editData); }
     }
     setModal(false);
   };
 
   const confirmDel = async () => {
+    const goneFiles = taskFileList(tasks.find(t=>t.id===confirm)).map(x => x.url);
     const {error} = await supabase.from("tasks").delete().eq("id",confirm).eq("property_id",propertyId);
-    if(!error) { setTasks(tasks.filter(t=>t.id!==confirm)); toast("Task deleted","error"); }
+    if(!error) { setTasks(tasks.filter(t=>t.id!==confirm)); toast("Task deleted","error"); removeStoredFiles(goneFiles); }
     setConfirm(null);
   };
 
@@ -15559,6 +15695,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
             {t.recurring && <span className="task-meta-pill" style={{background:"var(--sky-light)",color:"var(--sky)"}}>↻ {t.recurring}</span>}
             {t.vendor && <span className="task-meta-pill" style={{background:"var(--cream2)",color:"#7A7370"}}>{t.vendor}</span>}
             {t.cost>0 && <span className="task-meta-pill" style={{background:"var(--cream2)",color:"#7A7370"}}>{fmt$(t.cost)}</span>}
+            {taskFileList(t).length > 0 && <span className="task-meta-pill" title={`${taskFileList(t).length} photo${taskFileList(t).length===1?"":"s"} or file${taskFileList(t).length===1?"":"s"} attached`} style={{background:"var(--cream2)",color:"#7A7370",display:"inline-flex",alignItems:"center",gap:3}}><PaperclipIcon size={12}/>{taskFileList(t).length}</span>}
             {taskAssignees(t).length > 0 && (() => {
               const ids = taskAssignees(t); const mine = ids.includes(userId);
               const names = [...ids].sort((x, y) => (y === userId) - (x === userId)).map(id => id === userId ? "You" : (peopleById[id]?.label || "Teammate"));
@@ -15799,7 +15936,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       </div>
       </div>
 
-      {modal && <Modal title={editId?"Edit Task":"New Task"} onClose={()=>setModal(false)} onSave={save}><TaskForm data={editData} onChange={setEditData} assets={assets} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people}/></Modal>}
+      {modal && <Modal title={editId?"Edit Task":"New Task"} onClose={closeTaskModal} onSave={save}><TaskForm data={editData} onChange={setEditData} assets={assets} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people} userId={userId}/></Modal>}
       {confirm && <Confirm message="This task will be permanently deleted." onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
     </div>
   );
@@ -17185,8 +17322,12 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       setTasks(prev => [res.data[0], ...prev]);
       pingNotifications();
       toast("Task scheduled ✓ — find it on the Tasks tab" + lost, lost ? "error" : undefined);
+      const filesData = newTaskData, newId = res.data[0].id;
       setNewTaskData(null);
-    } else toast("Could not create task","error");
+      const r = await saveTaskFiles(newId, propertyId, filesData, []);
+      if (r.ok && r.saved) setTasks(prev => prev.map(t => t.id === newId ? { ...t, attachments: r.list.length ? r.list : null } : t));
+      if (!r.ok) toast("The task was saved, but its photos and files could not be saved yet.", "error");
+    } else { toast("Could not create task","error"); discardUnsavedTaskFiles(newTaskData); }
   };
 
   const saveTaskEdit = async () => {
@@ -17199,8 +17340,12 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       setTasks(tasks.map(t => t.id===editingTask.id ? {...t,...sent,id:editingTask.id} : t));
       pingNotifications();
       toast("Task updated ✓" + lost, lost ? "error" : undefined);
+      const filesData = taskEditData, taskId = editingTask.id, orig = taskFileList(editingTask);
       setEditingTask(null);
-    } else { toast("Could not update task","error"); }
+      const r = await saveTaskFiles(taskId, propertyId, filesData, orig);
+      if (r.ok && r.saved) setTasks(prev => prev.map(t => t.id === taskId ? { ...t, attachments: r.list.length ? r.list : null } : t));
+      if (!r.ok) toast("The task was saved, but its photos and files could not be saved yet.", "error");
+    } else { toast("Could not update task","error"); discardUnsavedTaskFiles(taskEditData); }
   };
 
   // Filter list — uses the unified health vocabulary
@@ -17875,13 +18020,13 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         )}
         {/* Inline task edit modal */}
         {newTaskData && (
-          <Modal title="Schedule Task" onClose={()=>setNewTaskData(null)} onSave={saveNewTask}>
-            <TaskForm data={newTaskData} onChange={setNewTaskData} assets={assets.filter(a=>a.id===newTaskData.asset_id||(!a.retired_at&&!a.warranty_only))} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people}/>
+          <Modal title="Schedule Task" onClose={()=>{discardUnsavedTaskFiles(newTaskData);setNewTaskData(null);}} onSave={saveNewTask}>
+            <TaskForm data={newTaskData} onChange={setNewTaskData} assets={assets.filter(a=>a.id===newTaskData.asset_id||(!a.retired_at&&!a.warranty_only))} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people} userId={userId}/>
           </Modal>
         )}
         {editingTask && (
-          <Modal title="Edit Task" onClose={()=>setEditingTask(null)} onSave={saveTaskEdit}>
-            <TaskForm data={taskEditData} onChange={setTaskEditData} assets={assets.filter(a=>a.id===taskEditData.asset_id||(!a.retired_at&&!a.warranty_only))} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people}/>
+          <Modal title="Edit Task" onClose={()=>{discardUnsavedTaskFiles(taskEditData);setEditingTask(null);}} onSave={saveTaskEdit}>
+            <TaskForm data={taskEditData} onChange={setTaskEditData} assets={assets.filter(a=>a.id===taskEditData.asset_id||(!a.retired_at&&!a.warranty_only))} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people} userId={userId}/>
           </Modal>
         )}
       </div>
