@@ -29404,6 +29404,14 @@ button.ad-row:hover{background:#FAF6EE}
 .ad-users.has-sel .ad-list{display:none}
 .ad-users.has-sel .ad-detail{display:block}
 .ad-map{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.ad-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:6px}
+.ad-fact{background:#F7F2E8;border-radius:10px;padding:8px 10px}
+.ad-fact b{display:block;font-family:Georgia,serif;font-size:19px;color:#234A3D;line-height:1.1}
+.ad-fact span{font-size:12px;color:#6B635A}
+.ad-kv{display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-top:1px solid #F0EAE0;font-size:13px}
+.ad-kv:first-of-type{border-top:none}
+.ad-kv>span:first-child{color:#6B635A;flex-shrink:0}
+.ad-kv .v,.ad-kv a{text-align:right;overflow-wrap:anywhere}
 .ad-bar{height:8px;border-radius:4px;background:#F0EAE0;overflow:hidden}
 .ad-bar i{display:block;height:100%;background:#234A3D;border-radius:4px}
 .ad-spin{width:34px;height:34px;border:3px solid #E6DECF;border-top-color:#234A3D;border-radius:50%;animation:adspin .8s linear infinite}
@@ -29678,7 +29686,7 @@ function adMapData(users, who, source) {
 function AdPlanPill({ u }) { const p = adPlan(u); return <span className={"ad-pill" + (p === "pro" ? " pro" : p === "plus" ? " plus" : "")}>{p}</span>; }
 
 // ── Today ────────────────────────────────────────────────────────────────────
-function AdToday({ users, agents, feedback, redemptions, sends, onAgent, acting, goTab, openUser }) {
+function AdToday({ users, agents, feedback, redemptions, sends, onAgent, acting, goTab, openUser, authInfo }) {
   const now = Date.now();
   const week = users.filter(u => now - new Date(u.created_at).getTime() < 7 * 864e5).length;
   const month = users.filter(u => now - new Date(u.created_at).getTime() < 30 * 864e5).length;
@@ -29692,6 +29700,10 @@ function AdToday({ users, agents, feedback, redemptions, sends, onAgent, acting,
     { v: week, l: "New this week" }, { v: month, l: "New this month" }, { v: users.length, l: "Total users" },
     { v: paid, l: "Paid plans" }, { v: cancelling, l: "Cancelling" }, { v: activeAgents, l: "Active agents" },
   ];
+  if (authInfo) {
+    const since = ms => users.filter(u => { const i = authInfo[u.user_id]; return i && i.last_sign_in_at && now - new Date(i.last_sign_in_at).getTime() < ms; }).length;
+    tiles.splice(3, 0, { v: since(864e5), l: "Signed in today" }, { v: since(7 * 864e5), l: "Signed in this week" }, { v: since(30 * 864e5), l: "Signed in, 30 days" });
+  }
   return (
     <div className="ad-gap">
       <div className="ad-tiles">{tiles.map(t => <div className="ad-tile" key={t.l}><b>{t.v}</b><span>{t.l}</span></div>)}</div>
@@ -29740,7 +29752,16 @@ function AdToday({ users, agents, feedback, redemptions, sends, onAgent, acting,
 }
 
 // ── Users ────────────────────────────────────────────────────────────────────
-function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback }) {
+const adFmtDateTime = d => d ? new Date(d).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+function adBytes(n) { n = Number(n) || 0; return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB"; }
+function adGoals(g) { return String(g || "").split(",").map(s => s.trim().replace(/_/g, " ")).filter(Boolean).map(s => s[0].toUpperCase() + s.slice(1)).join(", "); }
+
+function AdKV({ k, v, href }) {
+  if (v === null || v === undefined || v === "") return null;
+  return <div className="ad-kv"><span>{k}</span>{href ? <a href={href}>{v}</a> : <span className="v">{v}</span>}</div>;
+}
+
+function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback, info, authState, loadDetail, redemptions, agents }) {
   const giftOrig = u.gift_expires_at ? String(u.gift_expires_at).slice(0, 10) : "";
   const [plan, setPlan] = useState(adPlan(u));
   const [gift, setGift] = useState(giftOrig);
@@ -29748,6 +29769,14 @@ function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback }) {
   const [saving, setSaving] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [det, setDet] = useState({ state: "loading", data: null });
+  useEffect(() => {
+    let on = true;
+    if (authState === "missing") { setDet({ state: "missing", data: null }); return undefined; }
+    setDet({ state: "loading", data: null });
+    loadDetail(u.user_id).then(r => { if (on) setDet(r.error || !r.data ? { state: "error", data: null } : { state: "ok", data: r.data }); });
+    return () => { on = false; };
+  }, [u.user_id, authState === "missing"]);
   const dirty = plan !== adPlan(u) || gift !== giftOrig || notes !== (u.admin_notes || "");
   const mine = feedback.filter(f => f.user_id && f.user_id === u.user_id && f.type !== "agent_application");
   const save = async () => {
@@ -29759,6 +29788,14 @@ function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback }) {
   };
   const del = async () => { setDeleting(true); const ok = await onDelete(u.user_id); if (!ok) setDeleting(false); };
   const where = adCityLine(u);
+  const acct = (det.data && det.data.account) || info || null;
+  const counts = det.data ? det.data.counts : null;
+  const fileInfo = det.data ? det.data.files : null;
+  const redeemed = redemptions.find(r => r.user_id === u.user_id);
+  const giftAgent = redeemed ? agents.find(a => String(a.token) === String(redeemed.agent_token)) : null;
+  const delDate = u.deletion_requested_at ? new Date(new Date(u.deletion_requested_at).getTime() + 30 * 864e5) : null;
+  const facts = counts ? [["Homes", counts.homes], ["Tasks", counts.tasks], ["Assets", counts.assets], ["Expenses", counts.expenses], ["Projects", counts.projects], ["Service log", counts.service_log], ["Documents", counts.documents], ["Contractors", counts.contractors], ["Team members", counts.team_members]].filter(x => x[1] !== null && x[1] !== undefined) : [];
+  const homeBits = [u.type, u.year ? "built " + u.year : "", u.sqft ? u.sqft + " sq ft" : "", u.bedrooms ? u.bedrooms + " bed" : "", u.bathrooms ? u.bathrooms + " bath" : ""].filter(Boolean).join(", ");
   return (
     <div className="ad-card">
       <div className="ad-pad">
@@ -29767,18 +29804,68 @@ function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback }) {
           <div className="ad-av" style={{ width: 46, height: 46, fontSize: 17 }}>{adInitial(u.name)}</div>
           <div className="ad-grow">
             <div style={{ fontFamily: "Georgia,serif", fontSize: 19, color: "#234A3D", overflow: "hidden", textOverflow: "ellipsis" }}>{u.name || "No name"}</div>
-            <div className="ad-mute">{u.address || "No address yet"}</div>
+            <div className="ad-mute">{acct && acct.email ? acct.email : (u.address || "No address yet")}</div>
           </div>
         </div>
         <div className="ad-chips" style={{ marginTop: 12 }}>
           <span className="ad-pill">Joined {adFmtDate(u.created_at)}</span>
           {where && <span className="ad-pill">{where}</span>}
+          {u.homes > 1 && <span className="ad-pill">{u.homes} homes</span>}
           {u.referred_by && <span className="ad-pill src">From {u.referred_by}</span>}
           {u.gift_agent_token && <span className="ad-pill src">Gift user</span>}
           {u.plan_cancel_at && <span className="ad-pill warn">Cancels {adFmtDate(u.plan_cancel_at)}</span>}
+          {delDate && <span className="ad-pill bad">Deleting {adFmtDate(delDate)}</span>}
         </div>
 
-        <label className="ad-label" id="ad-plan-l">Plan</label>
+        <div className="ad-sec" style={{ marginTop: 18 }}>Account</div>
+        {authState === "loading" && !acct && <div className="ad-mute">Loading…</div>}
+        {(authState === "missing" || (det.state === "error" && !acct)) && <div className="ad-mute" style={{ whiteSpace: "normal" }}>Email, last sign-in, and activity need the admin-user-details function. Deploy it, then refresh.</div>}
+        {acct && (
+          <>
+            <AdKV k="Email" v={acct.email} href={acct.email ? "mailto:" + acct.email : undefined} />
+            <AdKV k="Last signed in" v={acct.last_sign_in_at ? adAgo(acct.last_sign_in_at) + ", " + adFmtDateTime(acct.last_sign_in_at) : "Never"} />
+            <AdKV k="Signed up" v={adFmtDateTime(acct.created_at)} />
+            <AdKV k="Email confirmed" v={acct.confirmed ? "Yes" : "No"} />
+            <AdKV k="Signs in with" v={(acct.providers || []).join(", ")} />
+            <div className="ad-mute" style={{ whiteSpace: "normal", marginTop: 6 }}>Sign-in time changes when someone signs in, not each time they open the app. "Last added" below is a better sign of use.</div>
+          </>
+        )}
+
+        {authState !== "missing" && (det.state !== "error" || acct) && (
+          <>
+            <div className="ad-sec" style={{ marginTop: 18 }}>In the app</div>
+            {det.state === "loading" && <div className="ad-mute">Loading…</div>}
+            {det.state === "error" && <div className="ad-mute" style={{ whiteSpace: "normal" }}>Couldn't load activity for this user. Refresh to try again.</div>}
+            {det.state === "ok" && (
+              <>
+                <div className="ad-facts">{facts.map(([l, n]) => <div className="ad-fact" key={l}><b>{n}</b><span>{l}</span></div>)}</div>
+                <AdKV k="Files uploaded" v={fileInfo ? fileInfo.count + (fileInfo.count === 1 ? " file, " : " files, ") + adBytes(fileInfo.bytes) : ""} />
+                <AdKV k="Last added something" v={det.data.last_added_at ? adAgo(det.data.last_added_at) + ", " + adFmtDate(det.data.last_added_at) : "Nothing yet"} />
+              </>
+            )}
+          </>
+        )}
+
+        {(homeBits || u.goal || u.homes > 0) && (
+          <>
+            <div className="ad-sec" style={{ marginTop: 18 }}>About the home</div>
+            {(u.homeList || []).map((h, i) => <AdKV key={h.id || i} k={u.homeList.length > 1 ? "Home " + (i + 1) : "Address"} v={h.address || "No address yet"} />)}
+            <AdKV k="Home" v={homeBits} />
+            <AdKV k="Goals" v={adGoals(u.goal)} />
+            {u.onboarding_complete !== undefined && u.onboarding_complete !== null && <AdKV k="Finished setup" v={u.onboarding_complete ? "Yes" : "No"} />}
+          </>
+        )}
+
+        {(redeemed || u.gift_agent_token) && (
+          <>
+            <div className="ad-sec" style={{ marginTop: 18 }}>Gift</div>
+            <AdKV k="From agent" v={giftAgent ? giftAgent.name : (redeemed || u.gift_agent_token ? "Unknown agent" : "")} />
+            <AdKV k="Redeemed" v={redeemed ? adFmtDate(redeemed.redeemed_at) : ""} />
+          </>
+        )}
+
+        <div className="ad-sec" style={{ marginTop: 18 }}>Manage</div>
+        <label className="ad-label" id="ad-plan-l" style={{ marginTop: 4 }}>Plan</label>
         <div className="ad-seg" role="radiogroup" aria-labelledby="ad-plan-l">
           {["free", "plus", "pro"].map(p => <button key={p} type="button" role="radio" aria-checked={plan === p} className={plan === p ? "on" : ""} onClick={() => setPlan(p)}>{p[0].toUpperCase() + p.slice(1)}</button>)}
         </div>
@@ -29826,15 +29913,23 @@ function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback }) {
   );
 }
 
-function AdUsers({ users, feedback, selectedId, setSelectedId, search, setSearch, planFilter, setPlanFilter, onSave, onDelete, onExport, goFeedback, capped }) {
+function AdUsers({ users, feedback, selectedId, setSelectedId, search, setSearch, planFilter, setPlanFilter, onSave, onDelete, onExport, goFeedback, capped, authInfo, authState, loadDetail, redemptions, agents }) {
   const [limit, setLimit] = useState(120);
+  const [sort, setSort] = useState("new");
   const q = search.trim().toLowerCase();
-  const filtered = useMemo(() => users.filter(u => {
-    const pl = adPlan(u);
-    if (planFilter === "paid" ? !adIsPaid(u) : planFilter === "gift" ? !u.gift_agent_token : planFilter !== "all" && pl !== planFilter) return false;
-    if (!q) return true;
-    return [u.name, u.address, u.referred_by, u.admin_notes].some(v => String(v || "").toLowerCase().includes(q));
-  }), [users, planFilter, q]);
+  const seen = u => { const i = authInfo && authInfo[u.user_id]; return i && i.last_sign_in_at ? new Date(i.last_sign_in_at).getTime() : 0; };
+  const filtered = useMemo(() => {
+    const list = users.filter(u => {
+      const pl = adPlan(u);
+      if (planFilter === "paid" ? !adIsPaid(u) : planFilter === "gift" ? !u.gift_agent_token : planFilter !== "all" && pl !== planFilter) return false;
+      if (!q) return true;
+      const em = authInfo && authInfo[u.user_id] ? authInfo[u.user_id].email : "";
+      return [u.name, u.address, u.referred_by, u.admin_notes, em].some(v => String(v || "").toLowerCase().includes(q));
+    });
+    if (sort === "seen") list.sort((a, b) => seen(b) - seen(a));
+    else if (sort === "name") list.sort((a, b) => String(a.name || "~").localeCompare(String(b.name || "~")));
+    return list;
+  }, [users, planFilter, q, sort, authInfo]);
   const sel = users.find(u => u.user_id === selectedId) || null;
   const chips = [["all", "All"], ["paid", "Paid"], ["free", "Free"], ["plus", "Plus"], ["pro", "Pro"], ["gift", "Gift"]];
   return (
@@ -29842,24 +29937,33 @@ function AdUsers({ users, feedback, selectedId, setSelectedId, search, setSearch
       <div className="ad-list">
         <div className="ad-card">
           <div className="ad-pad" style={{ paddingBottom: 8 }}>
-            <label className="sr-only" htmlFor="ad-usearch" style={{ position: "absolute", left: -9999 }}>Search users</label>
-            <input id="ad-usearch" className="ad-field" type="search" value={search} onChange={e => { setSearch(e.target.value); setLimit(120); }} placeholder="Search name, city, or source" />
+            <label htmlFor="ad-usearch" style={{ position: "absolute", left: -9999 }}>Search users</label>
+            <input id="ad-usearch" className="ad-field" type="search" value={search} onChange={e => { setSearch(e.target.value); setLimit(120); }} placeholder={authInfo ? "Search name, email, city, or source" : "Search name, city, or source"} />
             <div className="ad-chips" style={{ marginTop: 10 }}>
               {chips.map(([k, l]) => <button key={k} className={"ad-chip" + (planFilter === k ? " on" : "")} onClick={() => { setPlanFilter(k); setLimit(120); }}>{l}</button>)}
             </div>
             <div style={{ display: "flex", alignItems: "center", marginTop: 10, gap: 8 }}>
-              <div className="ad-mute" style={{ flex: 1 }}>{filtered.length} of {users.length} users{capped ? " (newest 500)" : ""}</div>
-              <button className="ad-btn sm" onClick={onExport}><AdIcon n="download" size={15} />Export CSV</button>
+              <div className="ad-mute" style={{ flex: 1 }}>{filtered.length} of {users.length} users{capped ? " (newest 1,000 profiles)" : ""}</div>
+              <label htmlFor="ad-sort" style={{ position: "absolute", left: -9999 }}>Sort users</label>
+              <select id="ad-sort" className="ad-field" style={{ width: "auto", minHeight: 34, padding: "4px 8px", fontSize: 13 }} value={sort} onChange={e => setSort(e.target.value)}>
+                <option value="new">Newest first</option>
+                {authInfo && <option value="seen">Signed in most recently</option>}
+                <option value="name">Name A to Z</option>
+              </select>
+              <button className="ad-btn sm" onClick={onExport}><AdIcon n="download" size={15} />CSV</button>
             </div>
           </div>
           <div style={{ borderTop: "1px solid #F0EAE0" }}>
-            {filtered.slice(0, limit).map(u => (
-              <button key={u.user_id} className={"ad-row" + (u.user_id === selectedId ? " sel" : "")} onClick={() => setSelectedId(u.user_id)}>
-                <div className="ad-av">{adInitial(u.name)}</div>
-                <div className="ad-grow"><div className="ad-name">{u.name || "No name"}</div><div className="ad-mute">{adCityLine(u) || "No address yet"}</div></div>
-                <div style={{ textAlign: "right" }}><AdPlanPill u={u} /><div className="ad-mute" style={{ marginTop: 3 }}>{adFmtDate(u.created_at)}</div></div>
-              </button>
-            ))}
+            {filtered.slice(0, limit).map(u => {
+              const i = authInfo && authInfo[u.user_id];
+              return (
+                <button key={u.user_id} className={"ad-row" + (u.user_id === selectedId ? " sel" : "")} onClick={() => setSelectedId(u.user_id)}>
+                  <div className="ad-av">{adInitial(u.name)}</div>
+                  <div className="ad-grow"><div className="ad-name">{u.name || "No name"}</div><div className="ad-mute">{(i && i.email) || adCityLine(u) || "No address yet"}</div></div>
+                  <div style={{ textAlign: "right" }}><AdPlanPill u={u} /><div className="ad-mute" style={{ marginTop: 3 }}>{i && i.last_sign_in_at ? "Signed in " + adAgo(i.last_sign_in_at) : "Joined " + adFmtDate(u.created_at)}</div></div>
+                </button>
+              );
+            })}
             {filtered.length === 0 && <div className="ad-empty"><b>No users match</b>Try a different search or plan.</div>}
             {filtered.length > limit && <div style={{ padding: 12 }}><button className="ad-btn" style={{ width: "100%" }} onClick={() => setLimit(l => l + 120)}>Show more ({filtered.length - limit} left)</button></div>}
           </div>
@@ -29867,8 +29971,8 @@ function AdUsers({ users, feedback, selectedId, setSelectedId, search, setSearch
       </div>
       <div className="ad-detail">
         {sel
-          ? <AdUserDetail key={sel.user_id} u={sel} feedback={feedback} onSave={onSave} onDelete={onDelete} onBack={() => setSelectedId(null)} goFeedback={goFeedback} />
-          : <div className="ad-card"><div className="ad-empty"><b>Select a user</b>Their plan, notes, and gift date open here.</div></div>}
+          ? <AdUserDetail key={sel.user_id} u={sel} feedback={feedback} onSave={onSave} onDelete={onDelete} onBack={() => setSelectedId(null)} goFeedback={goFeedback} info={authInfo ? authInfo[sel.user_id] : null} authState={authState} loadDetail={loadDetail} redemptions={redemptions} agents={agents} />
+          : <div className="ad-card"><div className="ad-empty"><b>Select a user</b>Their account, activity, plan, and notes open here.</div></div>}
       </div>
     </div>
   );
@@ -30221,6 +30325,14 @@ function AdMap({ users }) {
 }
 
 // ── Page ─────────────────────────────────────────────────────────────────────
+// Newer profile columns may not exist on an older database, so fall back to the short list rather than showing no users.
+async function adLoadProfiles() {
+  const base = "user_id, name, plan, address, referred_by, admin_notes, created_at, gift_expires_at, plan_cancel_at, gift_agent_token";
+  const full = await supabase.from("profiles").select("id, " + base + ", type, year, sqft, bedrooms, bathrooms, goal, onboarding_complete, deletion_requested_at").order("created_at", { ascending: false }).limit(1000);
+  if (!full.error) return full;
+  return supabase.from("profiles").select("id, " + base).order("created_at", { ascending: false }).limit(1000);
+}
+
 function AdminPage() {
   const [authed, setAuthed] = useState(null);
   const [tab, setTab] = useState("today");
@@ -30235,6 +30347,8 @@ function AdminPage() {
   const [search, setSearch] = useState("");
   const [planFilter, setPlanFilter] = useState("all");
   const [resolving, setResolving] = useState(null);
+  const [authInfo, setAuthInfo] = useState(null);
+  const [authState, setAuthState] = useState("loading");
   const timer = useRef(null);
   const notify = (text, type) => { setToast({ text, type: type || "ok" }); clearTimeout(timer.current); timer.current = setTimeout(() => setToast(null), type === "error" ? 9000 : 4000); };
 
@@ -30243,7 +30357,7 @@ function AdminPage() {
     try {
       const [ag, pr, fb, rd, gs, al] = await Promise.all([
         supabase.from("agent_applications").select("*").order("created_at", { ascending: false }),
-        supabase.from("profiles").select("user_id, name, plan, address, referred_by, admin_notes, created_at, gift_expires_at, plan_cancel_at, gift_agent_token").order("created_at", { ascending: false }).limit(1000),
+        adLoadProfiles(),
         supabase.from("feedback").select("*").order("created_at", { ascending: false }).limit(300),
         supabase.from("gift_redemptions").select("agent_token, user_id, redeemed_at, client_email"),
         supabase.from("gift_sends").select("agent_token, client_name, client_email, sent_at"),
@@ -30255,8 +30369,12 @@ function AdminPage() {
       const rows = pr.data || [], byUser = new Map();
       rows.forEach(r => {
         const e = byUser.get(r.user_id);
-        if (!e) byUser.set(r.user_id, { ...r, homes: 1 });
-        else { e.homes++; if (new Date(r.created_at) < new Date(e.created_at)) byUser.set(r.user_id, { ...r, homes: e.homes }); }
+        const h = { id: r.id, address: r.address, created_at: r.created_at };
+        if (!e) byUser.set(r.user_id, { ...r, homes: 1, homeList: [h] });
+        else {
+          const list = e.homeList.concat(h).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+          byUser.set(r.user_id, new Date(r.created_at) < new Date(e.created_at) ? { ...r, homes: e.homes + 1, homeList: list } : { ...e, homes: e.homes + 1, homeList: list });
+        }
       });
       const users = Array.from(byUser.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
       setCapped(rows.length >= 1000);
@@ -30271,7 +30389,7 @@ function AdminPage() {
   useEffect(() => {
     sessionStorage.removeItem("sw_admin_view_app");
     supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user?.email === ADMIN_EMAIL) { setAuthed(true); loadAll(); } else setAuthed(false);
+      if (session?.user?.email === ADMIN_EMAIL) { setAuthed(true); loadAll(); loadAuth(); } else setAuthed(false);
     });
   }, []);
   useEffect(() => { window.scrollTo(0, 0); }, [tab, selectedId]);
@@ -30279,6 +30397,23 @@ function AdminPage() {
   const callFn = async (name, body) => {
     const { data: { session: s } } = await supabase.auth.getSession();
     return supabase.functions.invoke(name, { body, headers: { Authorization: "Bearer " + s?.access_token } });
+  };
+
+  // Email and last sign-in live in Supabase's login records. Only the admin-user-details function can read them.
+  const loadAuth = async () => {
+    setAuthState("loading");
+    try {
+      const { data: out, error } = await callFn("admin-user-details", { action: "list" });
+      if (error || !out || !out.users) { setAuthInfo(null); setAuthState("missing"); return; }
+      setAuthInfo(out.users);
+      setAuthState("ok");
+    } catch (e) { setAuthInfo(null); setAuthState("missing"); }
+  };
+  const loadDetail = async userId => {
+    try {
+      const { data: out, error } = await callFn("admin-user-details", { action: "detail", userId });
+      return { data: out, error };
+    } catch (e) { return { data: null, error: e }; }
   };
 
   const agentAction = async (action, agent) => {
@@ -30347,8 +30482,8 @@ function AdminPage() {
   };
   const exportCsv = () => {
     const esc = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
-    const rows = [["Name", "Plan", "City", "State", "Address", "Source", "Joined", "Homes"].map(esc).join(",")];
-    data.users.forEach(u => { const p = adParseAddress(u.address); rows.push([u.name, adPlan(u), p.city, p.state, u.address, u.referred_by, u.created_at, u.homes].map(esc).join(",")); });
+    const rows = [["Name", "Email", "Plan", "City", "State", "Address", "Source", "Joined", "Last signed in", "Homes"].map(esc).join(",")];
+    data.users.forEach(u => { const p = adParseAddress(u.address), i = authInfo && authInfo[u.user_id]; rows.push([u.name, i ? i.email : "", adPlan(u), p.city, p.state, u.address, u.referred_by, u.created_at, i ? i.last_sign_in_at : "", u.homes].map(esc).join(",")); });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
     a.download = "steadwell-users-" + new Date().toISOString().slice(0, 10) + ".csv";
@@ -30417,8 +30552,8 @@ function AdminPage() {
           ))}
           {!loaded && !loadErr ? <div className="ad-empty" style={{ padding: 60 }}><div className="ad-spin" style={{ margin: "0 auto 10px" }} />Loading…</div> : (
             <>
-              {tab === "today" && <AdToday users={data.users} agents={data.agents} feedback={data.feedback} redemptions={data.redemptions} sends={data.sends} onAgent={agentAction} acting={acting} goTab={goTab} openUser={openUser} />}
-              {tab === "users" && <AdUsers users={data.users} feedback={data.feedback} selectedId={selectedId} setSelectedId={setSelectedId} search={search} setSearch={setSearch} planFilter={planFilter} setPlanFilter={setPlanFilter} onSave={saveProfile} onDelete={deleteUser} onExport={exportCsv} goFeedback={() => goTab("feedback")} capped={capped} />}
+              {tab === "today" && <AdToday users={data.users} agents={data.agents} feedback={data.feedback} redemptions={data.redemptions} sends={data.sends} onAgent={agentAction} acting={acting} goTab={goTab} openUser={openUser} authInfo={authInfo} />}
+              {tab === "users" && <AdUsers users={data.users} feedback={data.feedback} selectedId={selectedId} setSelectedId={setSelectedId} search={search} setSearch={setSearch} planFilter={planFilter} setPlanFilter={setPlanFilter} onSave={saveProfile} onDelete={deleteUser} onExport={exportCsv} goFeedback={() => goTab("feedback")} capped={capped} authInfo={authInfo} authState={authState} loadDetail={loadDetail} redemptions={data.redemptions} agents={data.agents} />}
               {tab === "agents" && <AdAgents agents={data.agents} redemptions={data.redemptions} sends={data.sends} onAgent={agentAction} acting={acting} notify={notify} />}
               {tab === "feedback" && <AdFeedback feedback={data.feedback} users={data.users} onRead={markRead} onReadAll={markAllRead} onDelete={deleteFeedback} openUser={openUser} />}
               {tab === "growth" && <AdGrowth users={data.users} agents={data.agents} redemptions={data.redemptions} sends={data.sends} filterSource={filterSource} />}
