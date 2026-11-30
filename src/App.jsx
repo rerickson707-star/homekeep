@@ -1,4 +1,4 @@
-// Steadwell v468 — 2026-11-29
+// Steadwell v472 — 2026-11-29
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -29337,824 +29337,983 @@ function UnsubscribePage() {
 
 
 // ─── AFFILIATES PAGE v2 ────────────────────────────────────────────────────────
-// ─── ADMIN PAGE ───────────────────────────────────────────────────────────────
+// ─── ADMIN PAGE ────────────────────────────────────────────────────────────────
+// Rebuilt in v472. Every screen is a top-level component (never defined inside AdminPage), so typing in a field
+// no longer rebuilds the screen. One responsive layout: bottom bar on a phone, sidebar on a computer.
 const ADMIN_EMAIL = "hello@trysteadwell.app";
-function AdminPage() {
-  const [authed, setAuthed]         = useState(null);
-  const [tab, setTab]               = useState("dashboard");
-  const [agents, setAgents]         = useState([]);
-  const [users, setUsers]           = useState([]);
-  const [authUsers, setAuthUsers]   = useState({}); // user_id -> email
-  const [feedback, setFeedback]     = useState([]);
-  const [redemptions, setRedemptions] = useState([]);
-  const [giftSends, setGiftSends]   = useState([]);
-  const [stats, setStats]           = useState(null);
-  const [loading, setLoading]       = useState(false);
-  const [acting, setActing]         = useState(null);
-  const [msg, setMsg]               = useState(null);
-  const [msgType, setMsgType]       = useState("success"); // success | error
-  const [alerts, setAlerts]         = useState([]); // unresolved system_alerts rows
-  const [resolvingAlert, setResolvingAlert] = useState(null);
 
-  // Users tab state
-  const [userSearch, setUserSearch] = useState("");
-  const [userPlanFilter, setUserPlanFilter] = useState("all");
-  const [editCell, setEditCell]     = useState(null); // {userId, field}
-  const [editVal, setEditVal]       = useState("");
-  const [savingCell, setSavingCell] = useState(null);
+const AD_CSS = `
+.ad{min-height:100vh;background:#F4EDDF;font-family:'Hanken Grotesk',system-ui,sans-serif;color:#2A2723;font-size:14px;line-height:1.45;-webkit-text-size-adjust:100%}
+.ad *{box-sizing:border-box}
+.ad button{font-family:inherit;cursor:pointer}
+.ad input,.ad select,.ad textarea{font-family:inherit;font-size:16px;color:#2A2723}
+.ad a{color:#234A3D}
+.ad button:focus-visible,.ad a:focus-visible,.ad input:focus-visible,.ad select:focus-visible,.ad textarea:focus-visible{outline:2px solid #234A3D;outline-offset:2px}
+.ad-top{background:#234A3D;color:#F4EDDF;height:52px;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;position:sticky;top:0;z-index:30}
+.ad-top .ttl{font-family:Georgia,serif;font-size:17px;flex:1}
+.ad-ibtn{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);color:#F4EDDF;border-radius:8px;height:36px;min-width:36px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:700;text-decoration:none}
+.ad-side{display:none}
+.ad-bottom{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #E6DECF;display:flex;z-index:30;padding-bottom:env(safe-area-inset-bottom)}
+.ad-bottom button{flex:1;border:none;background:none;padding:8px 0 7px;font-size:11px;color:#6B635A;display:flex;flex-direction:column;align-items:center;gap:2px;position:relative;min-height:54px}
+.ad-bottom button.on{color:#234A3D;font-weight:700}
+.ad-badge{position:absolute;top:4px;left:calc(50% + 6px);background:#C16140;color:#fff;border-radius:9px;min-width:17px;height:17px;padding:0 5px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ad-main{padding:14px 14px 92px;max-width:1180px;margin:0 auto}
+.ad-h{font-family:Georgia,serif;font-size:22px;color:#234A3D;margin:2px 0 12px}
+.ad-sub{font-size:12px;color:#6B635A;margin:-6px 0 12px}
+.ad-card{background:#fff;border:1px solid #E6DECF;border-radius:12px;overflow:hidden}
+.ad-pad{padding:14px 16px}
+.ad-sec{font-size:12px;font-weight:700;color:#6B635A;margin:0 0 8px}
+.ad-gap{display:grid;gap:14px}
+.ad-two{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.ad-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ad-tile{background:#fff;border:1px solid #E6DECF;border-radius:12px;padding:12px 12px 10px}
+.ad-tile b{display:block;font-family:Georgia,serif;font-size:26px;font-weight:600;color:#234A3D;line-height:1.1}
+.ad-tile span{font-size:12px;color:#6B635A}
+.ad-btn{border:1px solid #D9CFBA;background:#fff;color:#234A3D;border-radius:8px;padding:8px 14px;font-weight:700;font-size:13px;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+.ad-btn.pri{background:#234A3D;color:#F4EDDF;border-color:#234A3D}
+.ad-btn.dng{color:#A32D2D;border-color:#F0B8B8}
+.ad-btn.dngf{background:#A32D2D;color:#fff;border-color:#A32D2D}
+.ad-btn.sm{padding:4px 10px;min-height:34px;font-size:12px}
+.ad-btn:disabled{opacity:.55;cursor:default}
+.ad-pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:#F0EAE0;color:#5A524A;white-space:nowrap}
+.ad-pill.pro{background:#EAF3EC;color:#2E6A4A}.ad-pill.plus{background:#EEF0FB;color:#3F51B0}.ad-pill.warn{background:#FBF1E6;color:#8F4F18}.ad-pill.bad{background:#FCEBEB;color:#A32D2D}.ad-pill.src{background:#F3ECF8;color:#6C3592}
+.ad-seg{display:flex;border:1px solid #D9CFBA;border-radius:9px;overflow:hidden;background:#fff}
+.ad-seg button{flex:1;border:none;background:none;padding:9px 6px;font-size:13px;font-weight:700;color:#5A524A;min-height:40px}
+.ad-seg button+button{border-left:1px solid #D9CFBA}
+.ad-seg button.on{background:#234A3D;color:#F4EDDF}
+.ad-chips{display:flex;gap:6px;flex-wrap:wrap}
+.ad-chip{border:1px solid #D9CFBA;background:#fff;color:#5A524A;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;min-height:34px}
+.ad-chip.on{background:#234A3D;color:#F4EDDF;border-color:#234A3D}
+.ad-field{display:block;width:100%;border:1px solid #D9CFBA;border-radius:8px;padding:9px 11px;background:#fff;min-height:42px}
+.ad-label{display:block;font-size:12px;font-weight:700;color:#6B635A;margin:12px 0 5px}
+.ad-row{display:flex;gap:10px;align-items:center;padding:11px 14px;border:none;border-top:1px solid #F0EAE0;width:100%;text-align:left;background:none;min-height:54px;color:inherit}
+.ad-row:first-child{border-top:none}
+button.ad-row:hover{background:#FAF6EE}
+.ad-row.sel{background:#F4EDDF}
+.ad-av{width:34px;height:34px;border-radius:50%;background:#234A3D;color:#F4EDDF;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex-shrink:0}
+.ad-grow{flex:1;min-width:0}
+.ad-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ad-mute{font-size:12px;color:#6B635A;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ad-empty{padding:28px 16px;text-align:center;color:#6B635A}
+.ad-empty b{display:block;font-family:Georgia,serif;font-size:17px;color:#234A3D;font-weight:600;margin-bottom:4px}
+.ad-alert{background:#FDEDEA;border:1px solid #E7B5AC;border-radius:12px;padding:10px 12px;margin-bottom:12px;display:flex;gap:10px;align-items:flex-start;color:#7A2020;font-size:13px}
+.ad-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:76px;z-index:60;background:#234A3D;color:#F4EDDF;border-radius:10px;padding:11px 16px;font-size:13px;font-weight:700;max-width:calc(100vw - 28px);box-shadow:0 6px 24px rgba(0,0,0,.2)}
+.ad-toast.error{background:#A32D2D}
+.ad-users{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.ad-users .ad-detail{display:none}
+.ad-users.has-sel .ad-list{display:none}
+.ad-users.has-sel .ad-detail{display:block}
+.ad-map{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.ad-bar{height:8px;border-radius:4px;background:#F0EAE0;overflow:hidden}
+.ad-bar i{display:block;height:100%;background:#234A3D;border-radius:4px}
+.ad-spin{width:34px;height:34px;border:3px solid #E6DECF;border-top-color:#234A3D;border-radius:50%;animation:adspin .8s linear infinite}
+@keyframes adspin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.ad-spin{animation:none}}
+@media (min-width:860px){
+  .ad-top,.ad-bottom{display:none}
+  .ad-side{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;width:208px;background:#234A3D;color:#F4EDDF;padding:18px 0 14px;z-index:30}
+  .ad-side .brand{display:flex;align-items:center;gap:10px;padding:0 18px 18px;font-family:Georgia,serif;font-size:17px}
+  .ad-side nav{display:flex;flex-direction:column;gap:2px;padding:0 10px}
+  .ad-side nav button{display:flex;align-items:center;gap:10px;border:none;background:none;color:rgba(244,237,223,.78);padding:10px 12px;border-radius:8px;font-size:14px;font-weight:700;text-align:left;position:relative;min-height:42px}
+  .ad-side nav button:hover{background:rgba(255,255,255,.07)}
+  .ad-side nav button.on{background:rgba(255,255,255,.14);color:#F4EDDF}
+  .ad-side nav button .ad-badge{position:static;margin-left:auto}
+  .ad-side .foot{margin-top:auto;padding:0 18px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:rgba(244,237,223,.6)}
+  .ad-body{margin-left:208px}
+  .ad-main{padding:26px 30px 48px}
+  .ad-h{font-size:26px}
+  .ad-toast{bottom:24px}
+  .ad-tiles{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .ad-two{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+  .ad-users{grid-template-columns:minmax(300px,380px) minmax(0,1fr);align-items:start}
+  .ad-users .ad-list{display:block!important}
+  .ad-users .ad-detail{display:block;position:sticky;top:20px}
+  .ad-back{display:none!important}
+  .ad-map{grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr);align-items:start}
+}
+`;
 
-  // Database tab state
-  const [dbTable, setDbTable]       = useState("profiles");
-  const [dbRows, setDbRows]         = useState([]);
-  const [dbCols, setDbCols]         = useState([]);
-  const [dbLoading, setDbLoading]   = useState(false);
-  const [dbSearch, setDbSearch]     = useState("");
-  const [dbEditCell, setDbEditCell] = useState(null);
-  const [dbEditVal, setDbEditVal]   = useState("");
-  const [dbSaving, setDbSaving]     = useState(null);
-  const [dbPage, setDbPage]         = useState(0);
-  const DB_PAGE_SIZE = 50;
-
-  const notify = (m, type="success") => { setMsg(m); setMsgType(type); };
-
-  // Marks a system_alerts row resolved once you've looked into/fixed whatever
-  // it flagged (e.g. a stripe-webhook crash). Doesn't undo the underlying
-  // issue -- just clears the banner.
-  const resolveAlert = async (id) => {
-    setResolvingAlert(id);
-    try {
-      await supabase.from("system_alerts").update({ resolved: true, resolved_at: new Date().toISOString() }).eq("id", id);
-      setAlerts(a => a.filter(x => x.id !== id));
-    } catch (e) {
-      notify("Failed to resolve alert.", "error");
-    } finally {
-      setResolvingAlert(null);
-    }
-  };
-
-  useEffect(() => {
-    // Clear the "view app" bypass flag when entering admin
-    sessionStorage.removeItem("sw_admin_view_app");
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user?.email === ADMIN_EMAIL) { setAuthed(true); loadAll(); }
-      else { setAuthed(false); }
-    });
-  }, []);
-
-  const loadAll = async () => {
-    setLoading(true);
-    const [agentRes, profileRes, feedRes, redemptionRes, sendsRes, alertRes] = await Promise.all([
-      supabase.from("agent_applications").select("*").order("created_at", { ascending: false }),
-      supabase.from("profiles").select("user_id, name, plan, address, referred_by, admin_notes, created_at, gift_expires_at, plan_cancel_at, gift_agent_token").order("created_at", { ascending: false }).limit(500),
-      supabase.from("feedback").select("*").order("created_at", { ascending: false }).limit(100),
-      supabase.from("gift_redemptions").select("agent_token, user_id, redeemed_at, client_email"),
-      supabase.from("gift_sends").select("agent_token, client_name, client_email, sent_at"),
-      supabase.from("system_alerts").select("*").eq("resolved", false).order("created_at", { ascending: false }),
-    ]);
-    const ag = agentRes.data || [];
-    const pr = profileRes.data || [];
-    const fb = feedRes.data || [];
-    const rd = redemptionRes.data || [];
-    const gs = sendsRes.data || [];
-    setAlerts(alertRes.data || []);
-    setAgents(ag); setUsers(pr); setFeedback(fb); setRedemptions(rd); setGiftSends(gs);
-
-    // Build stats
-    const now = new Date();
-    const weekAgo  = new Date(now - 7*24*60*60*1000);
-    const monthAgo = new Date(now - 30*24*60*60*1000);
-    const planCounts = { free:0, plus:0, pro:0 };
-    pr.forEach(p => { const pl=(p.plan||"free").toLowerCase(); planCounts[pl]=(planCounts[pl]||0)+1; });
-
-    // Signup trend — last 8 weeks
-    const weekBuckets = Array.from({length:8}, (_,i) => {
-      const d = new Date(now - (7-i)*7*24*60*60*1000);
-      return { label: d.toLocaleDateString("en-US",{month:"short",day:"numeric"}), count:0, ts: d.getTime() };
-    });
-    pr.forEach(p => {
-      const t = new Date(p.created_at).getTime();
-      for (let i = weekBuckets.length-1; i >= 0; i--) {
-        if (t >= weekBuckets[i].ts) { weekBuckets[i].count++; break; }
-      }
-    });
-
-    // How did you hear about us
-    const hearCounts = {};
-    pr.forEach(p => {
-      if (p.referred_by) {
-        const k = p.referred_by;
-        hearCounts[k] = (hearCounts[k]||0)+1;
-      }
-    });
-
-    setStats({
-      total: pr.length,
-      thisWeek: pr.filter(p => new Date(p.created_at) > weekAgo).length,
-      thisMonth: pr.filter(p => new Date(p.created_at) > monthAgo).length,
-      free: planCounts.free, plus: planCounts.plus, pro: planCounts.pro,
-      agentsPending: ag.filter(a=>a.status==="pending").length,
-      agentsApproved: ag.filter(a=>a.status==="approved").length,
-      totalRedemptions: rd.length,
-      totalGiftSends: gs.length,
-      withAffiliate: pr.filter(p=>p.referred_by).length,
-      weekBuckets,
-      hearCounts,
-      feedbackUnread: fb.filter(f=>f.type!=="agent_application").length,
-    });
-    setLoading(false);
-  };
-
-  // ── Agent actions ──────────────────────────────────────────────────────────
-  const agentAction = async (action, agent, confirmMsg) => {
-    if (confirmMsg && !window.confirm(confirmMsg)) return;
-    setActing(agent.id);
-    const { data: { session: s } } = await supabase.auth.getSession();
-    const { data, error } = await supabase.functions.invoke("admin-agent", {
-      body: { action, agent_id: agent.id },
-      headers: { Authorization: `Bearer ${s?.access_token}` },
-    });
-    if (error) { notify(`Error: ${error.message}`, "error"); setActing(null); return; }
-    if (action === "approve") {
-      const giftCode = data?.gift_code || agent.gift_code;
-      notify(data?.welcome_email_sent
-        ? `✓ Approved ${agent.name} — welcome email sent. Gift link: trysteadwell.app/gift/${giftCode}`
-        : `✓ Approved ${agent.name} — welcome email failed. Check edge function logs.`);
-    } else if (action === "reject")     { notify(`${agent.name} rejected.`); }
-    else if (action === "deactivate")   { notify(`${agent.name} deactivated.`); }
-    else if (action === "reactivate")   { notify(`${agent.name} reactivated.`); }
-    else if (action === "delete")       { notify(data?.soft_delete ? `${agent.name} soft-deleted.` : `${agent.name} deleted.`); }
-    loadAll(); setActing(null);
-  };
-
-  const approve    = (a) => agentAction("approve", a);
-  const reject     = (a) => agentAction("reject", a);
-  const deactivate = (a) => agentAction("deactivate", a, `Deactivate ${a.name}?`);
-  const reactivate = (a) => agentAction("reactivate", a);
-  const deleteAgent = (a) => agentAction("delete", a, `Permanently delete ${a.name}? Cannot be undone.`);
-
-  // ── User cell editing ──────────────────────────────────────────────────────
-  const startEdit = (userId, field, currentVal) => {
-    setEditCell({userId, field});
-    setEditVal(currentVal || "");
-  };
-
-  const saveEdit = async () => {
-    if (!editCell) return;
-    const {userId, field} = editCell;
-    setSavingCell(userId + field);
-    const { error } = await supabase.from("profiles").update({ [field]: editVal || null }).eq("user_id", userId);
-    if (!error) {
-      setUsers(u => u.map(r => r.user_id === userId ? { ...r, [field]: editVal } : r));
-      notify(`✓ ${field} updated`);
-    } else { notify(`Error: ${error.message}`, "error"); }
-    setSavingCell(null);
-    setEditCell(null);
-  };
-
-  const deleteUser = async (userId, name) => {
-    if (!window.confirm(`Delete ${name || "this user"}? This cannot be undone.`)) return;
-    const { data: { session: s } } = await supabase.auth.getSession();
-    const { data: out, error } = await supabase.functions.invoke("admin-delete-user", {
-      body: { targetUserId: userId },
-      headers: { Authorization: `Bearer ${s?.access_token}` },
-    });
-    if (!error) {
-      setUsers(u => u.filter(r => r.user_id !== userId));
-      const warn = Array.isArray(out?.warnings) && out.warnings.length ? " " + out.warnings.join(" ") : "";
-      notify(`✓ User deleted.${warn}`, warn ? "error" : undefined);
-    }
-    else { notify(`Error: ${error.message}`, "error"); }
-  };
-
-  const exportUsersCSV = () => {
-    const rows = [["Name","Plan","Address","Referred by","Created"].join(",")];
-    users.forEach(u => {
-      rows.push([u.name||"", u.plan||"free", (u.address||"").replace(/,/g," "), u.referred_by||"", u.created_at||""].map(v=>`"${v}"`).join(","));
-    });
-    const blob = new Blob([rows.join("\n")], {type:"text/csv"});
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = `steadwell-users-${new Date().toISOString().slice(0,10)}.csv`; a.click();
-  };
-
-  // ── Database tab ───────────────────────────────────────────────────────────
-  const DB_TABLES = {
-    profiles:          { pk:"user_id",  editableCols:["name","plan","admin_notes","gift_expires_at"] },
-    warranties:        { pk:"id",       editableCols:["item","category","expiry_date","notes"] },
-    expenses:          { pk:"id",       editableCols:["title","amount","category","date","notes"] },
-    tasks:             { pk:"id",       editableCols:["title","due_date","priority","status","category","notes"] },
-    agent_applications:{ pk:"id",       editableCols:["status","note","display_name","title","phone","agent_email"] },
-    feedback:          { pk:"id",       editableCols:["message","subject"] },
-  };
-
-  const loadDbTable = async (tbl) => {
-    setDbLoading(true); setDbRows([]); setDbCols([]); setDbPage(0); setDbSearch("");
-    const { data, error } = await supabase.from(tbl).select("*").order("created_at", { ascending: false }).limit(500);
-    if (!error && data?.length) {
-      setDbCols(Object.keys(data[0]));
-      setDbRows(data);
-    }
-    setDbLoading(false);
-  };
-
-  useEffect(() => { if (tab === "database" && dbRows.length === 0) loadDbTable(dbTable); }, [tab]);
-
-  const saveDbCell = async (row, col) => {
-    const cfg = DB_TABLES[dbTable];
-    if (!cfg) return;
-    const pk = cfg.pk;
-    setDbSaving(`${row[pk]}-${col}`);
-    const { error } = await supabase.from(dbTable).update({ [col]: dbEditVal || null }).eq(pk, row[pk]);
-    if (!error) {
-      setDbRows(r => r.map(x => x[pk]===row[pk] ? {...x, [col]: dbEditVal} : x));
-      notify(`✓ Saved`);
-    } else { notify(error.message, "error"); }
-    setDbSaving(null);
-    setDbEditCell(null);
-  };
-
-  const deleteDbRow = async (row) => {
-    const cfg = DB_TABLES[dbTable];
-    if (!cfg || !window.confirm("Delete this row?")) return;
-    const { error } = await supabase.from(dbTable).delete().eq(cfg.pk, row[cfg.pk]);
-    if (!error) { setDbRows(r => r.filter(x => x[cfg.pk] !== row[cfg.pk])); notify("✓ Row deleted."); }
-    else { notify(error.message, "error"); }
-  };
-
-  // ── Styles ─────────────────────────────────────────────────────────────────
-  const S = {
-    page:      { minHeight:"100vh", background:"#F4EDDF", fontFamily:"'Hanken Grotesk',sans-serif" },
-    hdr:       { background:"#234A3D", padding:"0 28px", display:"flex", alignItems:"center", gap:16, height:56, position:"sticky", top:0, zIndex:100 },
-    hdrTtl:    { fontFamily:"Georgia,serif", color:"#F4EDDF", fontSize:18 },
-    tabBar:    { background:"#fff", borderBottom:"1px solid #E6DECF", display:"flex", padding:"0 16px", gap:2, overflowX:"auto", position:"sticky", top:56, zIndex:99 },
-    tab:       (on) => ({ padding:"13px 14px", fontSize:13, fontWeight:700, cursor:"pointer", border:"none", background:"none", color:on?"#234A3D":"#A8A09A", borderBottom:on?"2.5px solid #234A3D":"2.5px solid transparent", fontFamily:"inherit", whiteSpace:"nowrap" }),
-    body:      { maxWidth:1200, margin:"0 auto", padding:"24px 16px" },
-    card:      { background:"#fff", border:"1.5px solid #E6DECF", borderRadius:12, padding:"14px 18px", marginBottom:10 },
-    badge:     (st) => ({ display:"inline-block", padding:"2px 8px", borderRadius:20, fontSize:11, fontWeight:700, background:st==="approved"?"#EAF3EC":st==="rejected"?"#FCEBEB":"#FBF7EE", color:st==="approved"?"#2E7050":st==="rejected"?"#A32D2D":"#C16140" }),
-    planBadge: (pl) => ({ display:"inline-block", padding:"2px 8px", borderRadius:20, fontSize:11, fontWeight:700, background:pl==="pro"?"#EAF3EC":pl==="plus"?"#EEF0FB":"#F4F0EA", color:pl==="pro"?"#2E7050":pl==="plus"?"#4B5EC4":"#8A8076", cursor:"pointer" }),
-    statCard:  { background:"#fff", border:"1.5px solid #E6DECF", borderRadius:12, padding:"18px 14px", textAlign:"center" },
-    statV:     { fontFamily:"Georgia,serif", fontSize:32, fontWeight:600, color:"#234A3D", lineHeight:1 },
-    statL:     { fontSize:10, fontWeight:700, letterSpacing:1, textTransform:"uppercase", color:"#A8A09A", marginTop:6 },
-    secHdr:    { fontSize:10, fontWeight:700, letterSpacing:1.5, textTransform:"uppercase", color:"#A8A09A", marginBottom:10, marginTop:20 },
-    msgBox:    (t) => ({ background:t==="error"?"#FCEBEB":"#EAF3EC", border:`1px solid ${t==="error"?"#F7C1C1":"#C4DEC8"}`, borderRadius:10, padding:"12px 16px", marginBottom:16, fontSize:14, color:t==="error"?"#A32D2D":"#234A3D" }),
-    input:     { fontSize:13, fontFamily:"'Hanken Grotesk',sans-serif", border:"1.5px solid #234A3D", borderRadius:8, padding:"6px 10px", color:"#2A2723", background:"#fff", outline:"none" },
-    afBadge:   { display:"inline-block", padding:"2px 8px", borderRadius:20, fontSize:11, fontWeight:700, background:"#F3ECF8", color:"#7B3FA0" },
-    btn:       (variant) => {
-      const base = { border:"none", borderRadius:8, padding:"7px 14px", fontWeight:700, fontSize:12, cursor:"pointer", fontFamily:"inherit" };
-      if (variant==="primary")  return {...base, background:"#234A3D", color:"#F4EDDF"};
-      if (variant==="danger")   return {...base, background:"#FCEBEB", color:"#A32D2D", border:"1px solid #F7C1C1"};
-      if (variant==="warning")  return {...base, background:"#FBF3EC", color:"#C07A3A", border:"1px solid #EAD0BC"};
-      if (variant==="success")  return {...base, background:"#EAF3EC", color:"#2E7050", border:"1px solid #C4DEC8"};
-      return {...base, background:"none", color:"#A8A09A", border:"1px solid #E6DECF"};
-    },
-  };
-
-  const fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-US",{month:"short",day:"numeric",year:"2-digit"}) : "—";
-  const fmtPlan = (p) => (p||"free").toLowerCase();
-  const avatar  = (name) => (
-    <div style={{width:32,height:32,borderRadius:"50%",background:"#234A3D",display:"flex",alignItems:"center",justifyContent:"center",color:"#F4EDDF",fontSize:13,fontWeight:700,flexShrink:0}}>
-      {(name||"?")[0].toUpperCase()}
-    </div>
+const AD_ICONS = {
+  today: "M4 4h6v7H4z M14 4h6v4h-6z M14 12h6v8h-6z M4 15h6v5H4z",
+  users: "M9 11a3 3 0 100-6 3 3 0 000 6z M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5 M16 6.2a3 3 0 010 5.6 M18 14.8c1.8.7 3 2.4 3 5.2",
+  agents: "M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1z M12 11a2 2 0 100-4 2 2 0 000 4z M8.5 17c.4-1.8 1.8-2.8 3.5-2.8s3.1 1 3.5 2.8",
+  feedback: "M4 5h16v11H9l-5 4V5z",
+  growth: "M5 20V11 M12 20V5 M19 20v-7",
+  map: "M12 21s6.5-5.6 6.5-11a6.5 6.5 0 10-13 0C5.5 15.4 12 21 12 21z M12 12.2a2.2 2.2 0 100-4.4 2.2 2.2 0 000 4.4z",
+  refresh: "M20 11a8 8 0 10-2.3 5.7 M20 5v6h-6",
+  back: "M15 5l-7 7 7 7",
+  chevron: "M9 5l7 7-7 7",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  trash: "M5 7h14 M10 7V4h4v3 M7 7l1 13h8l1-13 M10 11v5 M14 11v5",
+  ext: "M14 4h6v6 M20 4l-9 9 M18 14v5H5V6h5",
+  mail: "M4 6h16v12H4z M4 7l8 6 8-6",
+  search: "M11 18a7 7 0 100-14 7 7 0 000 14z M20 20l-4-4",
+  download: "M12 4v11 M7 11l5 5 5-5 M5 20h14",
+  alert: "M12 4l9 16H3L12 4z M12 10v4 M12 17v.5",
+  home: "M4 11l8-7 8 7 M6 10v10h12V10",
+};
+function AdIcon({ n, size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d={AD_ICONS[n] || ""} />
+    </svg>
   );
+}
 
-  if (authed===null) return <div style={{...S.page,display:"flex",alignItems:"center",justifyContent:"center"}}><div style={{width:36,height:36,border:"3px solid #E6DECF",borderTop:"3px solid #234A3D",borderRadius:"50%"}}/></div>;
-  if (!authed) return (
-    <div style={{...S.page,display:"flex",alignItems:"center",justifyContent:"center"}}>
-      <div style={{background:"#fff",border:"1.5px solid #E6DECF",borderRadius:16,padding:"40px 32px",maxWidth:360,textAlign:"center"}}>
-        <div style={{fontSize:32,marginBottom:16}}>🔒</div>
-        <div style={{fontFamily:"Georgia,serif",fontSize:20,color:"#234A3D",marginBottom:10}}>Admin access only</div>
-        <button onClick={()=>window.location.href="/"} style={{...S.btn("primary"),width:"100%",fontSize:15,padding:12}}>Go to sign in</button>
-      </div>
-    </div>
-  );
+const AD_STATE_NAMES = { AL:"Alabama",AK:"Alaska",AZ:"Arizona",AR:"Arkansas",CA:"California",CO:"Colorado",CT:"Connecticut",DE:"Delaware",DC:"District of Columbia",FL:"Florida",GA:"Georgia",HI:"Hawaii",ID:"Idaho",IL:"Illinois",IN:"Indiana",IA:"Iowa",KS:"Kansas",KY:"Kentucky",LA:"Louisiana",ME:"Maine",MD:"Maryland",MA:"Massachusetts",MI:"Michigan",MN:"Minnesota",MS:"Mississippi",MO:"Missouri",MT:"Montana",NE:"Nebraska",NV:"Nevada",NH:"New Hampshire",NJ:"New Jersey",NM:"New Mexico",NY:"New York",NC:"North Carolina",ND:"North Dakota",OH:"Ohio",OK:"Oklahoma",OR:"Oregon",PA:"Pennsylvania",RI:"Rhode Island",SC:"South Carolina",SD:"South Dakota",TN:"Tennessee",TX:"Texas",UT:"Utah",VT:"Vermont",VA:"Virginia",WA:"Washington",WV:"West Virginia",WI:"Wisconsin",WY:"Wyoming" };
+const AD_NAME_TO_STATE = Object.fromEntries(Object.entries(AD_STATE_NAMES).map(([k, v]) => [v, k]));
 
-  // ── DASHBOARD ──────────────────────────────────────────────────────────────
-  const TabDashboard = () => {
-    const maxBucket = Math.max(1, ...((stats?.weekBuckets||[]).map(b=>b.count)));
-    const hearEntries = Object.entries(stats?.hearCounts||{}).sort((a,b)=>b[1]-a[1]);
-    const totalHear = hearEntries.reduce((s,[,v])=>s+v, 0);
-    return (
-      <div>
-        {/* Stat grid */}
-        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10,marginBottom:22}}>
-          {[
-            {v:stats?.total??    "…", l:"Total users"},
-            {v:stats?.thisWeek?? "…", l:"New this week"},
-            {v:stats?.thisMonth??"…", l:"This month"},
-            {v:stats?.free??     "…", l:"Free"},
-            {v:stats?.plus??     "…", l:"Plus"},
-            {v:stats?.pro??      "…", l:"Pro"},
-            {v:stats?.agentsApproved??"…", l:"Active agents"},
-            {v:stats?.totalRedemptions??"…", l:"Gift redemptions"},
-            {v:stats?.agentsPending??  "…", l:"Agents pending", alert:stats?.agentsPending>0},
-            {v:stats?.feedbackUnread?? "…", l:"Feedback items", alert:stats?.feedbackUnread>0},
-          ].map((s,i)=>(
-            <div key={i} style={S.statCard}>
-              <div style={{...S.statV,color:s.alert?"#C16140":"#234A3D"}}>{s.v}</div>
-              <div style={S.statL}>{s.l}</div>
+// Average position of every ZIP in each 3-digit ZIP prefix: "prefix,lat,lon|..."  Used to place a user on the map by area.
+// Nothing finer than that is stored, so the map can never point at a street.
+const AD_ZIP3 = "005,40.82,-73.05|010,42.26,-72.57|011,42.12,-72.57|012,42.35,-73.23|013,42.59,-72.58|014,42.59,-71.78|015,42.22,-71.82|016,42.28,-71.83|017,42.35,-71.45|018,42.62,-71.19|019,42.60,-70.90|020,42.15,-71.05|021,42.33,-71.07|022,42.35,-71.03|023,42.01,-70.89|024,42.36,-71.22|025,41.58,-70.55|026,41.73,-70.17|027,41.76,-71.08|028,41.67,-71.52|029,41.82,-71.43|030,42.88,-71.48|031,42.99,-71.46|032,43.52,-71.65|033,43.25,-71.56|034,42.91,-72.20|035,44.49,-71.48|036,43.17,-72.34|037,43.70,-72.15|038,43.37,-71.04|039,43.19,-70.71|040,43.73,-70.51|041,43.67,-70.25|042,44.31,-70.37|043,44.30,-69.78|044,45.12,-68.72|045,43.95,-69.57|046,44.54,-68.01|047,46.71,-68.27|048,44.11,-69.11|049,44.76,-69.65|050,43.82,-72.39|051,43.25,-72.62|052,43.03,-73.14|053,42.93,-72.74|054,44.59,-73.04|055,42.65,-71.18|056,44.33,-72.57|057,43.66,-73.05|058,44.67,-72.13|059,44.79,-71.65|060,41.86,-72.79|061,41.78,-72.70|062,41.83,-72.09|063,41.49,-72.04|064,41.43,-72.79|065,41.32,-72.93|066,41.19,-73.19|067,41.63,-73.16|068,41.20,-73.43|069,41.07,-73.54|070,40.76,-74.23|071,40.75,-74.19|072,40.67,-74.23|073,40.73,-74.06|074,41.04,-74.30|075,40.94,-74.20|076,40.93,-74.02|077,40.31,-74.11|078,40.94,-74.76|079,40.75,-74.52|080,39.82,-74.98|081,39.93,-75.09|082,39.27,-74.68|083,39.43,-75.03|084,39.35,-74.47|085,40.28,-74.67|086,40.25,-74.72|087,39.98,-74.14|088,40.54,-74.63|089,40.48,-74.45|100,40.75,-73.98|101,40.77,-73.98|102,40.73,-69.37|103,40.59,-74.15|104,40.85,-73.88|105,41.18,-73.78|106,41.05,-73.77|107,40.95,-73.86|108,40.92,-73.79|109,41.26,-74.17|110,40.75,-73.68|111,40.76,-73.93|112,40.66,-73.96|113,40.74,-73.84|114,40.69,-73.81|115,40.71,-73.63|116,40.60,-73.82|117,40.80,-73.25|118,40.77,-73.52|119,40.92,-72.55|120,42.69,-73.94|121,42.69,-73.93|122,42.66,-73.76|123,42.81,-73.95|124,42.08,-74.21|125,41.77,-73.86|126,41.73,-73.82|127,41.69,-74.77|128,43.49,-73.72|129,44.57,-73.92|130,42.98,-76.19|131,43.07,-76.27|132,43.05,-76.16|133,43.15,-75.23|134,43.11,-75.27|135,43.10,-75.23|136,44.29,-75.53|137,42.25,-75.54|138,42.33,-75.57|139,42.11,-75.89|140,42.80,-78.63|141,42.82,-78.72|142,42.87,-78.85|143,43.10,-79.03|144,42.97,-77.61|145,42.95,-77.49|146,43.19,-77.63|147,42.20,-78.86|148,42.31,-77.11|149,42.10,-76.82|150,40.47,-80.06|151,40.43,-79.93|152,40.44,-80.00|153,40.04,-80.16|154,39.95,-79.75|155,39.97,-78.89|156,40.32,-79.54|157,40.73,-79.03|158,41.25,-78.71|159,40.36,-78.86|160,40.94,-79.88|161,41.15,-80.35|162,41.01,-79.39|163,41.58,-79.55|164,41.89,-80.03|165,42.13,-80.07|166,40.48,-78.35|167,41.81,-78.50|168,40.94,-77.99|169,41.83,-77.27|170,40.40,-77.03|171,40.28,-76.86|172,40.00,-77.77|173,39.90,-76.88|174,39.96,-76.70|175,40.06,-76.24|176,40.04,-76.31|177,41.28,-77.14|178,40.88,-76.80|179,40.71,-76.27|180,40.64,-75.45|181,40.60,-75.50|182,40.91,-75.95|183,41.08,-75.23|184,41.56,-75.41|185,41.40,-75.67|186,41.31,-76.06|187,41.26,-75.88|188,41.82,-76.08|189,40.35,-75.18|190,40.01,-75.22|191,39.99,-75.14|192,40.00,-75.12|193,39.93,-75.72|194,40.17,-75.43|195,40.41,-75.88|196,40.35,-75.94|197,39.63,-75.64|198,39.71,-75.57|199,38.88,-75.44|200,38.90,-77.02|201,38.93,-77.58|202,38.89,-77.02|203,38.89,-77.02|204,38.90,-77.02|205,38.89,-77.03|206,38.40,-76.73|207,38.91,-76.83|208,39.11,-77.16|209,39.01,-77.02|210,39.37,-76.57|211,39.39,-76.64|212,39.31,-76.61|214,38.99,-76.52|215,39.59,-78.97|216,38.87,-76.03|217,39.50,-77.48|218,38.27,-75.61|219,39.57,-75.95|220,38.84,-77.26|221,38.79,-77.25|222,38.88,-77.10|223,38.80,-77.08|224,38.13,-77.07|225,38.05,-77.00|226,39.03,-78.22|227,38.47,-78.06|228,38.56,-78.82|229,38.04,-78.57|230,37.59,-77.13|231,37.55,-77.05|232,37.52,-77.46|233,37.37,-75.96|234,37.24,-76.00|235,36.89,-76.26|236,37.11,-76.44|237,36.84,-76.34|238,36.97,-77.44|239,37.02,-78.41|240,37.20,-80.04|241,37.08,-80.15|242,36.83,-82.47|243,36.84,-81.13|244,38.08,-79.36|245,37.14,-79.14|246,37.20,-81.80|247,37.40,-81.22|248,37.47,-81.64|249,37.85,-80.42|250,38.20,-81.49|251,38.23,-81.53|252,38.62,-81.56|253,38.34,-81.62|254,39.40,-78.04|255,38.29,-82.17|256,37.76,-82.05|257,38.41,-82.34|258,37.79,-81.21|259,37.78,-81.06|260,40.17,-80.63|261,39.22,-81.29|262,38.77,-80.06|263,39.20,-80.52|264,39.26,-80.40|265,39.57,-80.11|266,38.46,-80.81|267,39.36,-78.96|268,38.95,-79.02|270,36.25,-80.40|271,36.07,-80.24|272,35.89,-79.69|273,35.96,-79.65|274,36.08,-79.80|275,35.88,-78.57|276,35.81,-78.63|277,36.02,-78.89|278,35.91,-77.43|279,36.10,-76.19|280,35.37,-81.02|281,35.29,-80.77|282,35.23,-80.82|283,34.98,-78.99|284,34.30,-78.20|285,35.01,-77.12|286,36.07,-81.37|287,35.44,-82.68|288,35.60,-82.54|289,35.08,-83.95|290,33.97,-80.82|291,33.89,-80.88|292,34.02,-81.01|293,34.87,-81.91|294,32.97,-80.10|295,34.07,-79.41|296,34.68,-82.56|297,34.88,-80.95|298,33.52,-81.76|299,32.54,-80.90|300,33.88,-84.19|301,34.02,-84.87|302,33.33,-84.48|303,33.80,-84.39|304,32.42,-82.12|305,34.52,-83.72|306,33.89,-83.27|307,34.76,-85.09|308,33.34,-82.36|309,33.44,-82.06|310,32.60,-83.46|311,33.82,-84.39|312,32.82,-83.66|313,31.92,-81.42|314,32.02,-81.10|315,31.34,-82.13|316,30.99,-83.21|317,31.46,-83.87|318,32.52,-84.72|319,32.48,-84.93|320,30.16,-82.12|321,29.31,-81.43|322,30.31,-81.63|323,30.34,-84.27|324,30.49,-85.58|325,30.53,-87.00|326,29.60,-82.45|327,28.78,-81.30|328,28.52,-81.31|329,28.03,-80.59|330,25.77,-80.41|331,25.77,-80.26|332,25.77,-80.20|333,26.13,-80.21|334,26.61,-80.18|335,28.09,-82.27|336,27.94,-82.46|337,27.86,-82.73|338,27.90,-81.71|339,26.69,-81.90|341,26.14,-81.66|342,27.31,-82.42|344,29.02,-82.32|346,28.30,-82.61|347,28.50,-81.61|349,27.30,-80.39|350,33.57,-86.71|351,33.50,-86.63|352,33.51,-86.84|354,33.14,-87.72|355,33.97,-87.64|356,34.70,-87.30|357,34.74,-86.35|358,34.72,-86.58|359,34.28,-85.95|360,32.16,-86.14|361,32.31,-86.25|362,33.58,-85.71|363,31.29,-85.55|364,31.41,-87.07|365,30.88,-87.94|366,30.68,-88.11|367,32.31,-87.39|368,32.57,-85.33|369,32.14,-88.25|370,36.12,-86.85|371,36.06,-86.71|372,36.17,-86.79|373,35.27,-85.35|374,35.04,-85.28|375,35.16,-90.02|376,36.38,-82.36|377,36.16,-83.87|378,36.10,-83.78|379,35.97,-83.97|380,35.49,-89.47|381,35.16,-89.96|382,36.28,-88.75|383,35.61,-88.56|384,35.30,-87.30|385,36.19,-85.42|386,34.59,-89.83|387,33.57,-90.81|388,34.31,-88.66|389,33.77,-89.95|390,32.45,-90.16|391,32.36,-90.25|392,32.30,-90.18|393,32.37,-88.82|394,31.33,-89.30|395,30.44,-89.00|396,31.35,-90.54|397,33.53,-88.83|398,31.31,-84.65|399,33.89,-84.07|400,38.12,-85.33|401,37.87,-86.13|402,38.21,-85.70|403,38.06,-84.19|404,37.52,-84.42|405,38.03,-84.48|406,38.23,-84.87|407,36.98,-84.08|408,36.90,-83.28|409,36.94,-83.71|410,38.79,-84.40|411,38.37,-82.95|412,37.86,-82.71|413,37.57,-83.51|414,37.84,-83.14|415,37.45,-82.37|416,37.50,-82.74|417,37.24,-83.22|418,37.22,-82.86|420,36.91,-88.58|421,36.89,-86.06|422,36.96,-86.97|423,37.50,-87.04|424,37.51,-87.67|425,37.14,-84.70|426,36.78,-84.69|427,37.34,-85.74|430,40.16,-82.92|431,39.71,-82.89|432,39.99,-82.99|433,40.53,-83.34|434,41.46,-83.29|435,41.46,-84.13|436,41.67,-83.52|437,39.85,-81.69|438,40.27,-81.85|439,40.22,-80.85|440,41.55,-81.39|441,41.49,-81.67|442,41.12,-81.58|443,41.08,-81.53|444,41.10,-80.75|445,41.08,-80.68|446,40.67,-81.46|447,40.81,-81.38|448,41.03,-82.76|449,40.76,-82.52|450,39.39,-84.49|451,39.11,-83.92|452,39.17,-84.50|453,39.99,-84.28|454,39.75,-84.20|455,39.93,-83.81|456,38.93,-82.82|457,39.35,-81.81|458,40.83,-84.19|459,39.17,-84.54|460,40.15,-86.03|461,39.65,-86.16|462,39.80,-86.14|463,41.44,-87.16|464,41.56,-87.34|465,41.46,-86.05|466,41.67,-86.26|467,41.17,-85.20|468,41.09,-85.10|469,40.72,-86.10|470,39.16,-85.07|471,38.38,-85.97|472,39.06,-85.75|473,40.06,-85.21|474,39.04,-86.66|475,38.41,-87.00|476,38.15,-87.45|477,38.00,-87.57|478,39.46,-87.32|479,40.40,-87.05|480,42.67,-82.92|481,42.22,-83.50|482,42.35,-83.10|483,42.63,-83.32|484,43.24,-83.29|485,43.01,-83.71|486,43.81,-84.28|487,43.90,-83.57|488,43.03,-84.68|489,42.72,-84.57|490,42.22,-85.58|491,41.89,-86.43|492,42.05,-84.34|493,43.21,-85.55|494,43.23,-86.13|495,42.97,-85.62|496,44.55,-85.63|497,45.58,-84.55|498,46.07,-87.20|499,46.74,-88.83|500,41.70,-93.78|501,41.60,-93.47|502,41.68,-93.56|503,41.64,-93.60|504,43.16,-93.34|505,42.75,-94.44|506,42.63,-92.45|507,42.47,-92.31|508,40.96,-94.55|509,41.65,-93.58|510,42.60,-95.91|511,42.48,-96.39|512,43.26,-96.03|513,43.25,-95.11|514,42.09,-95.07|515,41.45,-95.56|516,40.73,-95.36|520,42.48,-90.95|521,43.16,-91.73|522,41.89,-91.75|523,41.90,-91.72|524,42.04,-91.64|525,40.96,-92.43|526,40.87,-91.45|527,41.66,-90.74|528,41.57,-90.59|530,43.45,-88.21|531,42.74,-88.22|532,43.05,-87.95|534,42.73,-87.78|535,42.94,-89.61|537,43.07,-89.40|538,42.82,-90.75|539,43.61,-89.52|540,45.07,-92.49|541,44.86,-88.24|542,44.55,-87.56|543,44.49,-88.03|544,44.87,-89.80|545,45.91,-89.88|546,43.86,-90.91|547,44.83,-91.59|548,46.03,-91.63|549,44.21,-88.83|550,45.05,-93.02|551,44.96,-93.11|553,44.98,-93.87|554,44.98,-93.30|555,45.02,-93.72|556,47.49,-91.01|557,47.17,-92.78|558,46.79,-92.13|559,43.90,-92.29|560,44.00,-93.97|561,43.90,-95.67|562,45.02,-95.66|563,45.75,-94.60|564,46.58,-94.51|565,46.84,-96.13|566,47.84,-94.45|567,48.43,-96.34|569,38.89,-77.03|570,43.48,-97.01|571,43.59,-96.74|572,45.04,-97.10|573,43.80,-98.40|574,45.35,-98.74|575,43.75,-100.42|576,45.54,-101.37|577,44.09,-103.09|580,46.68,-97.31|581,46.87,-96.80|582,48.21,-97.61|583,48.35,-99.20|584,46.95,-99.02|585,46.79,-100.90|586,46.77,-102.90|587,48.36,-101.56|588,48.24,-103.51|590,45.82,-108.67|591,45.80,-108.52|592,48.32,-105.30|593,46.31,-105.37|594,47.74,-111.22|595,48.49,-109.42|596,46.55,-111.92|597,45.69,-112.12|598,47.01,-114.27|599,48.32,-114.46|600,42.22,-88.00|601,41.97,-88.22|602,42.02,-87.69|603,41.90,-87.82|604,41.53,-87.91|605,41.74,-88.28|606,41.86,-87.67|607,41.95,-87.77|608,41.72,-87.71|609,40.82,-87.93|610,42.21,-89.52|611,42.30,-89.10|612,41.49,-90.36|613,41.34,-89.21|614,40.84,-90.41|615,40.69,-89.70|616,40.72,-89.63|617,40.50,-88.92|618,40.10,-88.13|619,39.68,-88.22|620,39.06,-90.00|622,38.44,-89.80|623,40.03,-91.06|624,39.05,-88.21|625,39.71,-89.22|626,39.82,-89.99|627,39.78,-89.62|628,38.31,-88.68|629,37.55,-88.99|630,38.45,-90.66|631,38.64,-90.29|633,38.95,-91.01|634,39.97,-91.78|635,40.20,-92.59|636,37.65,-90.62|637,37.33,-89.77|638,36.50,-89.79|639,36.85,-90.51|640,39.09,-94.22|641,39.11,-94.57|644,40.11,-94.68|645,39.75,-94.84|646,39.87,-93.57|647,38.09,-94.20|648,36.97,-94.37|649,39.02,-94.57|650,38.46,-92.28|651,38.57,-92.18|652,39.18,-92.39|653,38.76,-93.25|654,37.69,-91.82|655,37.64,-91.91|656,37.06,-93.12|657,37.05,-92.99|658,37.22,-93.30|660,38.93,-95.11|661,39.10,-94.69|662,38.96,-94.71|664,39.39,-96.06|665,39.33,-96.11|666,39.04,-95.70|667,37.60,-95.09|668,38.35,-96.38|669,39.78,-97.71|670,37.56,-97.60|671,37.55,-97.67|672,37.69,-97.34|673,37.19,-95.76|674,38.94,-97.74|675,38.23,-98.83|676,39.32,-99.40|677,39.34,-101.08|678,37.80,-100.66|679,37.14,-101.38|680,41.47,-96.42|681,41.25,-96.00|683,40.47,-96.83|684,40.54,-96.61|685,40.82,-96.69|686,41.48,-97.51|687,42.39,-97.72|688,41.14,-98.92|689,40.35,-98.81|690,40.33,-100.87|691,41.28,-101.60|692,42.75,-100.61|693,42.16,-103.03|700,29.88,-90.16|701,29.96,-90.07|703,29.68,-90.78|704,30.57,-90.20|705,30.23,-92.12|706,30.39,-93.19|707,30.51,-91.17|708,30.48,-91.11|710,32.49,-93.48|711,32.55,-93.75|712,32.55,-92.01|713,31.32,-92.02|714,31.55,-92.86|716,33.70,-91.76|717,33.50,-92.80|718,33.67,-93.81|719,34.40,-93.51|720,34.96,-91.99|721,34.90,-92.09|722,34.76,-92.34|723,35.11,-90.52|724,36.04,-90.74|725,36.00,-91.79|726,36.17,-92.86|727,36.17,-94.16|728,35.28,-93.39|729,35.34,-94.24|730,35.31,-97.74|731,35.49,-97.49|733,30.33,-97.77|734,34.23,-97.17|735,34.53,-98.72|736,35.50,-99.28|737,36.38,-98.12|738,36.46,-99.47|739,36.73,-101.53|740,36.26,-96.18|741,36.14,-95.97|743,36.54,-94.97|744,35.65,-95.44|745,34.66,-95.70|746,36.69,-97.15|747,34.01,-95.58|748,35.17,-96.69|749,35.21,-94.70|750,33.03,-96.78|751,32.55,-96.47|752,32.80,-96.79|753,32.77,-96.78|754,33.36,-95.81|755,33.28,-94.34|756,32.46,-94.64|757,32.26,-95.33|758,31.50,-95.70|759,31.30,-94.39|760,32.67,-97.34|761,32.76,-97.31|762,33.40,-97.28|763,33.80,-98.75|764,32.53,-98.46|765,31.09,-97.55|766,31.76,-97.03|767,31.55,-97.17|768,31.33,-99.33|769,31.42,-100.57|770,29.78,-95.41|772,29.81,-95.42|773,30.35,-95.34|774,29.48,-95.94|775,29.58,-95.04|776,30.09,-94.13|777,30.09,-94.14|778,30.66,-96.33|779,28.90,-96.92|780,28.93,-98.89|781,29.20,-97.98|782,29.46,-98.50|783,27.72,-97.84|784,27.77,-97.43|785,26.27,-98.05|786,30.28,-97.91|787,30.31,-97.76|788,29.26,-100.11|789,29.92,-96.82|790,35.34,-101.54|791,35.25,-101.86|792,34.27,-100.67|793,33.51,-102.19|794,33.57,-101.87|795,32.65,-100.20|796,32.44,-99.75|797,31.72,-102.47|798,30.77,-104.76|799,31.76,-106.40|800,39.80,-104.92|801,39.51,-104.84|802,39.74,-104.98|803,40.03,-105.29|804,39.83,-105.92|805,40.41,-105.13|806,40.33,-104.63|807,40.48,-103.09|808,39.08,-103.83|809,38.85,-104.77|810,37.90,-103.78|811,37.41,-106.19|812,38.51,-106.13|813,37.43,-108.43|814,38.43,-108.01|815,39.06,-108.61|816,39.70,-107.38|820,41.29,-105.06|821,44.80,-110.61|822,42.30,-104.55|823,41.65,-107.15|824,44.45,-108.38|825,43.14,-108.78|826,42.99,-106.60|827,44.34,-104.84|828,44.70,-106.84|829,41.74,-109.87|830,43.61,-110.72|831,42.54,-110.72|832,42.91,-112.38|833,42.82,-114.26|834,44.02,-112.13|835,46.17,-116.31|836,43.88,-116.34|837,43.56,-116.23|838,47.68,-116.56|840,40.63,-111.42|841,40.71,-111.89|842,41.25,-111.98|843,41.71,-112.09|844,41.24,-111.96|845,38.68,-110.28|846,39.55,-111.86|847,37.78,-112.71|850,33.49,-112.08|851,33.06,-111.52|852,33.31,-111.72|853,33.47,-112.88|855,33.33,-110.32|856,31.83,-110.47|857,32.23,-110.94|859,34.21,-109.90|860,35.70,-111.22|863,34.69,-112.29|864,35.22,-114.18|865,35.75,-109.46|870,35.22,-106.77|871,35.08,-106.65|873,35.50,-108.56|874,36.71,-108.25|875,36.10,-105.92|876,32.99,-106.97|877,36.03,-104.95|878,34.05,-107.76|879,32.96,-107.30|880,32.43,-107.52|881,34.20,-103.49|882,32.81,-103.89|883,33.25,-105.63|884,35.66,-103.79|885,31.70,-106.30|889,36.13,-114.90|890,36.48,-115.32|891,36.16,-115.18|893,39.23,-115.28|894,39.67,-119.09|895,39.54,-119.81|897,39.17,-119.78|898,41.07,-115.54|900,34.03,-118.28|901,34.01,-118.19|902,33.94,-118.35|903,33.92,-118.34|904,34.02,-118.49|905,33.81,-118.31|906,33.93,-118.03|907,33.80,-118.19|908,33.79,-118.20|910,34.18,-118.12|911,34.15,-118.14|912,34.16,-118.25|913,34.26,-118.58|914,34.18,-118.46|915,34.18,-118.31|916,34.15,-118.38|917,34.06,-117.86|918,34.09,-118.13|919,32.70,-116.86|920,33.09,-117.13|921,32.76,-117.14|922,33.61,-115.95|923,34.47,-117.01|924,34.12,-117.29|925,33.79,-117.21|926,33.63,-117.79|927,33.73,-117.85|928,33.84,-117.84|930,34.28,-119.10|931,34.42,-119.75|932,35.90,-119.22|933,35.33,-118.99|934,35.20,-120.59|935,35.52,-118.10|936,36.85,-119.70|937,36.76,-119.70|938,36.75,-119.64|939,36.51,-121.63|940,37.48,-122.27|941,37.77,-122.42|942,38.58,-121.49|943,37.44,-122.15|944,37.55,-122.31|945,37.94,-122.06|946,37.80,-122.25|947,37.87,-122.27|948,37.95,-122.33|949,38.08,-122.64|950,37.11,-121.87|951,37.32,-121.88|952,38.09,-120.99|953,37.64,-120.68|954,38.85,-123.04|955,40.73,-123.93|956,38.64,-121.28|957,38.85,-120.97|958,38.58,-121.44|959,39.49,-121.53|960,40.86,-122.27|961,39.90,-120.25|967,20.81,-157.05|968,21.29,-151.62|970,45.44,-122.26|971,45.53,-123.50|972,45.52,-122.66|973,44.76,-123.19|974,43.57,-123.42|975,42.38,-123.11|976,42.43,-121.22|977,43.86,-120.61|978,45.20,-118.62|979,43.88,-117.55|980,47.55,-122.16|981,47.60,-122.33|982,48.36,-122.31|983,47.44,-122.67|984,47.21,-122.46|985,46.93,-123.22|986,45.91,-122.52|988,47.85,-119.90|989,46.66,-120.56|990,47.62,-117.45|991,47.80,-117.97|992,47.66,-117.40|993,46.36,-118.98|994,46.22,-117.05|995,60.10,-155.20|996,60.23,-156.69|997,65.69,-153.19|998,58.02,-134.86|999,55.66,-132.24";
+let _adZ3 = null;
+function adZip3Point(z3) {
+  if (!_adZ3) { _adZ3 = {}; AD_ZIP3.split("|").forEach(s => { const p = s.split(","); _adZ3[p[0]] = [+p[1], +p[2]]; }); }
+  return _adZ3[z3] || null;
+}
+
+// Albers equal-area conic, the same maths as d3.geoAlbersUsa at scale 1300 / translate [487.5, 305], which is the
+// projection the us-atlas outline file was drawn with (975 x 610, Alaska and Hawaii as insets).
+function adConic(rotLon, cLon, cLat, p1, p2, k, tx, ty) {
+  const R = Math.PI / 180;
+  const s1 = Math.sin(p1 * R), n = (s1 + Math.sin(p2 * R)) / 2, c = 1 + s1 * (2 * n - s1), r0 = Math.sqrt(c) / n;
+  const raw = (lon, lat) => { const r = Math.sqrt(c - 2 * n * Math.sin(lat * R)) / n, a = lon * R * n; return [r * Math.sin(a), r0 - r * Math.cos(a)]; };
+  const cp = raw(cLon, cLat);
+  return (lon, lat) => { let l = lon + rotLon; if (l > 180) l -= 360; if (l < -180) l += 360; const p = raw(l, lat); return [tx + k * (p[0] - cp[0]), ty - k * (p[1] - cp[1])]; };
+}
+let _adProj = null;
+function adProject(lon, lat, st) {
+  if (!_adProj) {
+    const k = 1300, tx = 487.5, ty = 305;
+    _adProj = {
+      l48: adConic(96, -0.6, 38.7, 29.5, 45.5, k, tx, ty),
+      ak: adConic(154, -2, 58.5, 55, 65, k * 0.35, tx - 0.307 * k, ty + 0.201 * k),
+      hi: adConic(157, -3, 19.9, 8, 18, k, tx - 0.205 * k, ty + 0.212 * k),
+    };
+  }
+  return st === "AK" ? _adProj.ak(lon, lat) : st === "HI" ? _adProj.hi(lon, lat) : _adProj.l48(lon, lat);
+}
+
+// TopoJSON "states" object to SVG paths, with a bounding box for zooming.
+function adStatePaths(topo) {
+  const tr = topo.transform, sc = tr ? tr.scale : [1, 1], tl = tr ? tr.translate : [0, 0];
+  const arcs = topo.arcs.map(a => { let x = 0, y = 0; return a.map(p => { x += p[0]; y += p[1]; return [x * sc[0] + tl[0], y * sc[1] + tl[1]]; }); });
+  const ring = idxs => { const out = []; idxs.forEach(i => { const a = i < 0 ? arcs[~i].slice().reverse() : arcs[i]; a.forEach((p, j) => { if (j || !out.length) out.push(p); }); }); return out; };
+  return topo.objects.states.geometries.map(g => {
+    const polys = g.type === "Polygon" ? [g.arcs] : g.arcs;
+    let d = "", x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    polys.forEach(pl => pl.forEach(r => {
+      const pts = ring(r);
+      d += "M" + pts.map(p => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join("L") + "Z";
+    }));
+    const name = g.properties && g.properties.name;
+    return { name, abbr: AD_NAME_TO_STATE[name] || null, d, bbox: [x0, y0, x1, y1] };
+  });
+}
+let _adTopoPromise = null;
+function adLoadStates() {
+  if (!_adTopoPromise) {
+    _adTopoPromise = fetch("https://cdn.jsdelivr.net/npm/us-atlas@3/states-albers-10m.json")
+      .then(r => { if (!r.ok) throw new Error("map outlines " + r.status); return r.json(); })
+      .then(adStatePaths)
+      .catch(e => { _adTopoPromise = null; throw e; });
+  }
+  return _adTopoPromise;
+}
+
+// City, state and ZIP from the address text. Google's address picker writes "123 Main St, Tampa, FL 33602, USA".
+function adParseAddress(addr) {
+  const a = String(addr || "").trim();
+  const out = { city: null, state: null, zip: null, zip3: null, outside: false };
+  if (!a) return out;
+  if (addressRegion(a) === "ca") { out.outside = true; return out; }
+  const parts = a.split(",").map(s => s.trim()).filter(Boolean);
+  for (let i = parts.length - 1; i >= 0 && !out.state; i--) {
+    const m = parts[i].match(/^(?:(.+?)\s+)?([A-Za-z]{2})\s+(\d{5})(?:-\d{4})?$/);
+    if (m && US_STATE_CODES.has(m[2].toUpperCase())) { out.state = m[2].toUpperCase(); out.zip = m[3]; out.city = m[1] || (i > 0 ? parts[i - 1] : null); }
+  }
+  if (!out.state) {
+    for (let i = parts.length - 1; i >= 0 && !out.state; i--) {
+      if (/^[A-Za-z]{2}$/.test(parts[i]) && US_STATE_CODES.has(parts[i].toUpperCase())) { out.state = parts[i].toUpperCase(); out.city = i > 0 ? parts[i - 1] : null; }
+    }
+    const zs = a.match(/\b\d{5}\b/g);
+    if (zs) out.zip = zs[zs.length - 1];
+  }
+  if (out.zip) out.zip3 = out.zip.slice(0, 3);
+  if (!out.state && out.zip3) out.state = zip3ToState(parseInt(out.zip3, 10));
+  if (out.city && /\d/.test(out.city)) out.city = null;
+  return out;
+}
+
+const adIsPaid = u => { const p = String(u.plan || "free").toLowerCase(); return p === "plus" || p === "pro"; };
+const adPlan = u => String(u.plan || "free").toLowerCase();
+const adFmtDate = d => d ? new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+function adAgo(d) {
+  if (!d) return "";
+  const s = (Date.now() - new Date(d).getTime()) / 1000;
+  if (s < 90) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " hr ago";
+  if (s < 172800) return "yesterday";
+  if (s < 86400 * 14) return Math.round(s / 86400) + " days ago";
+  return adFmtDate(d);
+}
+const adInitial = n => (String(n || "?").trim()[0] || "?").toUpperCase();
+function adCityLine(u) { const p = adParseAddress(u.address); return p.city ? (p.state ? p.city + ", " + p.state : p.city) : (p.state || ""); }
+
+// Counts for the map. One pass over the users that pass the filters.
+function adMapData(users, who, source) {
+  const byState = {}, areas = {};
+  let outside = 0, noAddr = 0, noZip = 0, shown = 0;
+  const bump = (o, city) => { o.n++; if (city) { const k = city.toLowerCase(); o.cities[k] = o.cities[k] || { name: city, n: 0 }; o.cities[k].n++; } };
+  users.forEach(u => {
+    if (who === "paid" && !adIsPaid(u)) return;
+    if (source !== "all" && (u.referred_by || "") !== source) return;
+    shown++;
+    const p = adParseAddress(u.address), paid = adIsPaid(u) ? 1 : 0;
+    if (p.outside) { outside++; return; }
+    if (!p.state) { noAddr++; return; }
+    const s = byState[p.state] = byState[p.state] || { key: p.state, n: 0, paid: 0, cities: {} };
+    bump(s, p.city); s.paid += paid;
+    const pt = p.zip3 ? adZip3Point(p.zip3) : null;
+    if (!pt) { noZip++; return; }
+    const a = areas[p.zip3] = areas[p.zip3] || { key: p.zip3, state: p.state, n: 0, paid: 0, cities: {}, pt };
+    bump(a, p.city); a.paid += paid;
+  });
+  const top = o => Object.values(o.cities).sort((x, y) => y.n - x.n);
+  const states = Object.values(byState).sort((x, y) => y.n - x.n);
+  const areaList = Object.values(areas).sort((x, y) => y.n - x.n).map(a => {
+    const cs = top(a), lead = cs[0] ? cs[0].name : (AD_STATE_NAMES[a.state] || a.state) + " " + a.key + "xx";
+    return { ...a, label: (cs.length > 1 ? lead + " area" : lead) + ", " + a.state, cityList: cs };
+  });
+  states.forEach(s => { s.cityList = top(s); });
+  return { states, areas: areaList, outside, noAddr, noZip, shown };
+}
+
+function AdPlanPill({ u }) { const p = adPlan(u); return <span className={"ad-pill" + (p === "pro" ? " pro" : p === "plus" ? " plus" : "")}>{p}</span>; }
+
+// ── Today ────────────────────────────────────────────────────────────────────
+function AdToday({ users, agents, feedback, redemptions, sends, onAgent, acting, goTab, openUser }) {
+  const now = Date.now();
+  const week = users.filter(u => now - new Date(u.created_at).getTime() < 7 * 864e5).length;
+  const month = users.filter(u => now - new Date(u.created_at).getTime() < 30 * 864e5).length;
+  const paid = users.filter(adIsPaid).length;
+  const cancelling = users.filter(u => u.plan_cancel_at && new Date(u.plan_cancel_at).getTime() > now).length;
+  const activeAgents = agents.filter(a => a.status === "approved").length;
+  const pending = agents.filter(a => a.status === "pending");
+  const unread = feedback.filter(f => f.type !== "agent_application" && !f.read_at);
+  const needs = pending.length + unread.length;
+  const tiles = [
+    { v: week, l: "New this week" }, { v: month, l: "New this month" }, { v: users.length, l: "Total users" },
+    { v: paid, l: "Paid plans" }, { v: cancelling, l: "Cancelling" }, { v: activeAgents, l: "Active agents" },
+  ];
+  return (
+    <div className="ad-gap">
+      <div className="ad-tiles">{tiles.map(t => <div className="ad-tile" key={t.l}><b>{t.v}</b><span>{t.l}</span></div>)}</div>
+      <div className="ad-two">
+        <div className="ad-card">
+          <div className="ad-pad" style={{ paddingBottom: 6 }}><div className="ad-sec" style={{ margin: 0 }}>Needs you{needs ? " (" + needs + ")" : ""}</div></div>
+          {needs === 0 && <div className="ad-empty"><b>All caught up</b>No agent applications or unread feedback.</div>}
+          {pending.map(a => (
+            <div className="ad-row" key={a.id} style={{ flexWrap: "wrap" }}>
+              <div className="ad-grow">
+                <div className="ad-name">{a.name}</div>
+                <div className="ad-mute">Agent application{a.market ? ", " + a.market : ""}{a.brokerage ? ", " + a.brokerage : ""}</div>
+              </div>
+              <button className="ad-btn sm" disabled={acting === a.id} onClick={() => onAgent("reject", a)}>Reject</button>
+              <button className="ad-btn sm pri" disabled={acting === a.id} onClick={() => onAgent("approve", a)}>{acting === a.id ? "Working…" : "Approve"}</button>
             </div>
           ))}
+          {unread.slice(0, 5).map(f => (
+            <button className="ad-row" key={f.id} onClick={() => goTab("feedback")}>
+              <div className="ad-grow">
+                <div className="ad-name">{f.subject || String(f.message || "").slice(0, 60) || "Feedback"}</div>
+                <div className="ad-mute">{adFbLabel(f)}, {adAgo(f.created_at)}</div>
+              </div>
+              <AdIcon n="chevron" size={16} />
+            </button>
+          ))}
+          {unread.length > 5 && <button className="ad-row" onClick={() => goTab("feedback")}><div className="ad-grow ad-mute">{unread.length - 5} more unread</div><AdIcon n="chevron" size={16} /></button>}
+        </div>
+        <div className="ad-card">
+          <div className="ad-pad" style={{ paddingBottom: 6 }}><div className="ad-sec" style={{ margin: 0 }}>Newest signups</div></div>
+          {users.length === 0 && <div className="ad-empty"><b>No users yet</b>New signups show up here.</div>}
+          {users.slice(0, 6).map(u => (
+            <button className="ad-row" key={u.user_id} onClick={() => openUser(u.user_id)}>
+              <div className="ad-av">{adInitial(u.name)}</div>
+              <div className="ad-grow">
+                <div className="ad-name">{u.name || "No name"}</div>
+                <div className="ad-mute">{[adCityLine(u), u.referred_by ? "from " + u.referred_by : ""].filter(Boolean).join(", ") || "No address yet"}</div>
+              </div>
+              <div style={{ textAlign: "right" }}><AdPlanPill u={u} /><div className="ad-mute" style={{ marginTop: 3 }}>{adAgo(u.created_at)}</div></div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Users ────────────────────────────────────────────────────────────────────
+function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback }) {
+  const giftOrig = u.gift_expires_at ? String(u.gift_expires_at).slice(0, 10) : "";
+  const [plan, setPlan] = useState(adPlan(u));
+  const [gift, setGift] = useState(giftOrig);
+  const [notes, setNotes] = useState(u.admin_notes || "");
+  const [saving, setSaving] = useState(false);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const dirty = plan !== adPlan(u) || gift !== giftOrig || notes !== (u.admin_notes || "");
+  const mine = feedback.filter(f => f.user_id && f.user_id === u.user_id && f.type !== "agent_application");
+  const save = async () => {
+    setSaving(true);
+    const patch = { plan, admin_notes: notes.trim() || null };
+    if (gift !== giftOrig) patch.gift_expires_at = gift || null;
+    await onSave(u.user_id, patch);
+    setSaving(false);
+  };
+  const del = async () => { setDeleting(true); const ok = await onDelete(u.user_id); if (!ok) setDeleting(false); };
+  const where = adCityLine(u);
+  return (
+    <div className="ad-card">
+      <div className="ad-pad">
+        <button className="ad-btn sm ad-back" onClick={onBack} style={{ marginBottom: 12 }}><AdIcon n="back" size={16} />All users</button>
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <div className="ad-av" style={{ width: 46, height: 46, fontSize: 17 }}>{adInitial(u.name)}</div>
+          <div className="ad-grow">
+            <div style={{ fontFamily: "Georgia,serif", fontSize: 19, color: "#234A3D", overflow: "hidden", textOverflow: "ellipsis" }}>{u.name || "No name"}</div>
+            <div className="ad-mute">{u.address || "No address yet"}</div>
+          </div>
+        </div>
+        <div className="ad-chips" style={{ marginTop: 12 }}>
+          <span className="ad-pill">Joined {adFmtDate(u.created_at)}</span>
+          {where && <span className="ad-pill">{where}</span>}
+          {u.referred_by && <span className="ad-pill src">From {u.referred_by}</span>}
+          {u.gift_agent_token && <span className="ad-pill src">Gift user</span>}
+          {u.plan_cancel_at && <span className="ad-pill warn">Cancels {adFmtDate(u.plan_cancel_at)}</span>}
         </div>
 
-        {/* Alerts row */}
-        {stats?.agentsPending>0&&(
-          <div style={{background:"#FBF3EC",border:"1.5px solid #EAD0BC",borderRadius:12,padding:"14px 18px",marginBottom:12,display:"flex",alignItems:"center",gap:12}}>
-            <span style={{fontSize:18}}>⏳</span>
-            <div style={{flex:1}}><div style={{fontWeight:700,color:"#C16140",fontSize:14}}>{stats.agentsPending} agent{stats.agentsPending!==1?"s":""} waiting for review</div></div>
-            <button onClick={()=>setTab("agents")} style={S.btn("warning")}>Review →</button>
-          </div>
-        )}
-        {stats?.feedbackUnread>0&&(
-          <div style={{background:"#EEF0FB",border:"1.5px solid #C8CCEF",borderRadius:12,padding:"14px 18px",marginBottom:12,display:"flex",alignItems:"center",gap:12}}>
-            <span style={{fontSize:18}}>💬</span>
-            <div style={{flex:1}}><div style={{fontWeight:700,color:"#4B5EC4",fontSize:14}}>{stats.feedbackUnread} feedback item{stats.feedbackUnread!==1?"s":""}</div></div>
-            <button onClick={()=>setTab("feedback")} style={{...S.btn("primary"),background:"#4B5EC4"}}>View →</button>
-          </div>
-        )}
+        <label className="ad-label" id="ad-plan-l">Plan</label>
+        <div className="ad-seg" role="radiogroup" aria-labelledby="ad-plan-l">
+          {["free", "plus", "pro"].map(p => <button key={p} type="button" role="radio" aria-checked={plan === p} className={plan === p ? "on" : ""} onClick={() => setPlan(p)}>{p[0].toUpperCase() + p.slice(1)}</button>)}
+        </div>
+        <div className="ad-mute" style={{ whiteSpace: "normal", marginTop: 5 }}>Changing the plan here doesn't change billing in Stripe.</div>
 
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16,marginTop:8}}>
-          {/* Signup trend */}
-          <div style={S.card}>
-            <div style={S.secHdr}>Signups — last 8 weeks</div>
-            <div style={{display:"flex",alignItems:"flex-end",gap:6,height:80,marginTop:8}}>
-              {(stats?.weekBuckets||[]).map((b,i)=>(
-                <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
-                  <div style={{fontSize:10,color:"#234A3D",fontWeight:700,minHeight:14}}>{b.count>0?b.count:""}</div>
-                  <div style={{width:"100%",background:"#234A3D",borderRadius:"3px 3px 0 0",height:Math.max(4, (b.count/maxBucket)*56),transition:"height .3s",opacity:.85}}/>
-                  <div style={{fontSize:9,color:"#A8A09A",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:"100%"}}>{b.label}</div>
-                </div>
-              ))}
-            </div>
-          </div>
+        <label className="ad-label" htmlFor="ad-gift">Gift expires</label>
+        <input id="ad-gift" type="date" className="ad-field" value={gift} onChange={e => setGift(e.target.value)} />
 
-          {/* How did you hear */}
-          <div style={S.card}>
-            <div style={S.secHdr}>How did you hear about us</div>
-            {hearEntries.length===0
-              ? <div style={{fontSize:13,color:"#C9BFA8",fontStyle:"italic",marginTop:8}}>No data yet — appears as users complete onboarding.</div>
-              : hearEntries.map(([k,v])=>(
-                <div key={k} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}>
-                  <div style={{fontSize:12,color:"#2A2723",fontWeight:600,width:140,flexShrink:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{k}</div>
-                  <div style={{flex:1,height:8,background:"#F0EAE0",borderRadius:4,overflow:"hidden"}}>
-                    <div style={{height:"100%",background:"#234A3D",borderRadius:4,width:`${Math.round((v/Math.max(1,totalHear))*100)}%`}}/>
-                  </div>
-                  <div style={{fontSize:12,color:"#A8A09A",width:28,textAlign:"right",flexShrink:0}}>{v}</div>
-                </div>
-              ))
-            }
-          </div>
+        <label className="ad-label" htmlFor="ad-notes">Your notes</label>
+        <textarea id="ad-notes" className="ad-field" rows={3} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Add a note about this user" />
 
-          {/* Agent program */}
-          <div style={S.card}>
-            <div style={S.secHdr}>Agent program</div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginTop:8}}>
-              {[
-                {v:stats?.agentsApproved??"…", l:"Active agents"},
-                {v:stats?.totalGiftSends??"…", l:"Gifts sent"},
-                {v:stats?.totalRedemptions??"…", l:"Redeemed"},
-              ].map((s,i)=>(
-                <div key={i} style={{textAlign:"center",padding:"10px 6px",background:"#F8F4EE",borderRadius:8}}>
-                  <div style={{fontFamily:"Georgia,serif",fontSize:22,fontWeight:600,color:"#234A3D"}}>{s.v}</div>
-                  <div style={{fontSize:10,fontWeight:700,letterSpacing:.8,textTransform:"uppercase",color:"#A8A09A",marginTop:4}}>{s.l}</div>
-                </div>
-              ))}
-            </div>
-            {stats?.agentsApproved>0&&stats?.totalGiftSends>0&&(
-              <div style={{fontSize:12,color:"#A8A09A",marginTop:10,textAlign:"center"}}>
-                Conversion rate: <strong style={{color:"#234A3D"}}>{Math.round((stats.totalRedemptions/stats.totalGiftSends)*100)}%</strong> of gifts redeemed
-              </div>
-            )}
-          </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+          <button className="ad-btn pri" style={{ flex: 1 }} disabled={!dirty || saving} onClick={save}>{saving ? "Saving…" : dirty ? "Save changes" : "Saved"}</button>
+          {dirty && !saving && <button className="ad-btn" onClick={() => { setPlan(adPlan(u)); setGift(giftOrig); setNotes(u.admin_notes || ""); }}>Undo</button>}
+        </div>
 
-          {/* Recent signups */}
-          <div style={S.card}>
-            <div style={S.secHdr}>Recent signups</div>
-            {users.slice(0,6).map((u,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 0",borderBottom:i<5?"1px solid #F0EAE0":"none"}}>
-                {avatar(u.name)}
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{fontSize:13,fontWeight:600,color:"#2A2723",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{u.name||<span style={{color:"#C9BFA8"}}>No name</span>}</div>
-                  {u.address&&<div style={{fontSize:11,color:"#A8A09A",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{u.address.split(",")[0]}</div>}
-                </div>
-                {u.referred_by&&<span style={S.afBadge}>{u.referred_by.substring(0,12)}</span>}
-                <span style={S.planBadge(fmtPlan(u.plan))}>{fmtPlan(u.plan)}</span>
-                <div style={{fontSize:11,color:"#C9BFA8",flexShrink:0}}>{fmtDate(u.created_at)}</div>
-              </div>
+        {mine.length > 0 && (
+          <>
+            <div className="ad-sec" style={{ marginTop: 20 }}>Feedback from this user ({mine.length})</div>
+            {mine.slice(0, 4).map(f => (
+              <button key={f.id} className="ad-row" style={{ padding: "8px 0" }} onClick={goFeedback}>
+                <div className="ad-grow"><div className="ad-name">{f.subject || String(f.message || "").slice(0, 60)}</div><div className="ad-mute">{adFbLabel(f)}, {adAgo(f.created_at)}</div></div>
+                <AdIcon n="chevron" size={16} />
+              </button>
             ))}
-            {users.length===0&&<div style={{fontSize:13,color:"#C9BFA8",fontStyle:"italic"}}>No users yet.</div>}
-          </div>
-        </div>
-      </div>
-    );
-  };
+          </>
+        )}
 
-  // ── USERS ──────────────────────────────────────────────────────────────────
-  const TabUsers = () => {
-    const filtered = users.filter(u => {
-      const matchPlan = userPlanFilter==="all" || (u.plan||"free")===userPlanFilter;
-      const q = userSearch.toLowerCase();
-      const matchSearch = !q || (u.name||"").toLowerCase().includes(q) || (u.address||"").toLowerCase().includes(q) || (u.referred_by||"").toLowerCase().includes(q);
-      return matchPlan && matchSearch;
-    });
-
-    const CellEdit = ({u, field, display, type="text", opts=null}) => {
-      const isEditing = editCell?.userId===u.user_id && editCell?.field===field;
-      const isSaving  = savingCell===u.user_id+field;
-      if (isEditing) return (
-        <div style={{display:"flex",gap:4,alignItems:"center"}}>
-          {opts
-            ? <select value={editVal} onChange={e=>setEditVal(e.target.value)} style={{...S.input,fontSize:12,padding:"3px 6px"}}>
-                {opts.map(o=><option key={o.v} value={o.v}>{o.l}</option>)}
-              </select>
-            : <input type={type} value={editVal} onChange={e=>setEditVal(e.target.value)}
-                style={{...S.input,fontSize:12,padding:"3px 8px",width:type==="date"?130:120}}
-                onKeyDown={e=>{if(e.key==="Enter")saveEdit();if(e.key==="Escape")setEditCell(null);}}
-                autoFocus/>
-          }
-          <button onClick={saveEdit} disabled={isSaving} style={{...S.btn("primary"),padding:"3px 8px",fontSize:11}}>{isSaving?"…":"✓"}</button>
-          <button onClick={()=>setEditCell(null)} style={{...S.btn("ghost"),padding:"3px 6px",fontSize:11}}>✕</button>
-        </div>
-      );
-      return (
-        <span onClick={()=>startEdit(u.user_id, field, u[field]||"")}
-          style={{cursor:"pointer",fontSize:12,color:display?"#2A2723":"#C9BFA8",padding:"2px 6px",borderRadius:6,border:"1px solid transparent"}}
-          title="Click to edit">
-          {display||<em style={{color:"#C9BFA8"}}>—</em>}
-        </span>
-      );
-    };
-
-    return (
-      <div>
-        {/* Controls */}
-        <div style={{display:"flex",gap:10,alignItems:"center",marginBottom:14,flexWrap:"wrap"}}>
-          <input value={userSearch} onChange={e=>setUserSearch(e.target.value)} placeholder="Search name, address, referral…"
-            style={{...S.input,flex:1,minWidth:200,fontSize:13}} />
-          <select value={userPlanFilter} onChange={e=>setUserPlanFilter(e.target.value)} style={{...S.input,fontSize:13}}>
-            <option value="all">All plans</option>
-            <option value="free">Free</option>
-            <option value="plus">Plus</option>
-            <option value="pro">Pro</option>
-          </select>
-          <div style={{fontSize:12,color:"#A8A09A",whiteSpace:"nowrap"}}>{filtered.length} of {users.length}</div>
-          <button onClick={exportUsersCSV} style={S.btn("ghost")}>⬇ Export CSV</button>
-          <button onClick={loadAll} style={S.btn("primary")}>{loading?"…":"↻ Refresh"}</button>
-        </div>
-
-        {/* Table */}
-        <div style={{overflowX:"auto",borderRadius:12,border:"1.5px solid #E6DECF"}}>
-          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12,background:"#fff"}}>
-            <thead>
-              <tr style={{background:"#F8F4EE",borderBottom:"1.5px solid #E6DECF"}}>
-                {["User","Plan","Address","Referred by","Joined","Gift expires","Notes","Actions"].map(h=>(
-                  <th key={h} style={{padding:"10px 12px",textAlign:"left",fontSize:10,fontWeight:700,letterSpacing:.8,textTransform:"uppercase",color:"#A8A09A",whiteSpace:"nowrap"}}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((u,i)=>(
-                <tr key={u.user_id} style={{borderBottom:"1px solid #F0EAE0",background:i%2===0?"#fff":"#FDFAF6"}}>
-                  <td style={{padding:"10px 12px",minWidth:140}}>
-                    <div style={{display:"flex",alignItems:"center",gap:8}}>
-                      {avatar(u.name)}
-                      <div style={{minWidth:0}}>
-                        <CellEdit u={u} field="name" display={u.name} />
-                        {u.address&&<div style={{fontSize:10,color:"#A8A09A",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",maxWidth:160}}>{u.address.split(",")[0]}</div>}
-                      </div>
-                    </div>
-                  </td>
-                  <td style={{padding:"10px 12px",whiteSpace:"nowrap"}}>
-                    <CellEdit u={u} field="plan" display={<span style={S.planBadge(fmtPlan(u.plan))}>{fmtPlan(u.plan)}</span>}
-                      opts={[{v:"free",l:"Free"},{v:"plus",l:"Plus"},{v:"pro",l:"Pro"}]} />
-                    {u.plan_cancel_at&&<div style={{fontSize:10,color:"#C16140",marginTop:2}}>cancels {fmtDate(u.plan_cancel_at)}</div>}
-                    {u.gift_agent_token&&!u.plan_cancel_at&&<div style={{fontSize:10,color:"#7B3FA0",marginTop:2}}>gift user</div>}
-                  </td>
-                  <td style={{padding:"10px 12px",maxWidth:160,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",color:"#7A7370",fontSize:11}}>{u.address?u.address.split(",").slice(0,2).join(","):"—"}</td>
-                  <td style={{padding:"10px 12px",whiteSpace:"nowrap"}}>
-                    {u.referred_by?<span style={S.afBadge}>{u.referred_by}</span>:<span style={{color:"#C9BFA8"}}>—</span>}
-                  </td>
-                  <td style={{padding:"10px 12px",whiteSpace:"nowrap",color:"#7A7370"}}>{fmtDate(u.created_at)}</td>
-                  <td style={{padding:"10px 12px",whiteSpace:"nowrap"}}>
-                    <CellEdit u={u} field="gift_expires_at" display={u.gift_expires_at?fmtDate(u.gift_expires_at):null} type="date" />
-                  </td>
-                  <td style={{padding:"10px 12px",maxWidth:200}}>
-                    <CellEdit u={u} field="admin_notes" display={u.admin_notes} />
-                  </td>
-                  <td style={{padding:"10px 12px",whiteSpace:"nowrap"}}>
-                    <button onClick={()=>deleteUser(u.user_id, u.name)} style={{...S.btn("danger"),padding:"4px 8px",fontSize:11}}>Delete</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {filtered.length===0&&<div style={{padding:"40px",textAlign:"center",fontSize:13,color:"#C9BFA8"}}>No users match your search.</div>}
-        </div>
-      </div>
-    );
-  };
-
-  // ── FEEDBACK ───────────────────────────────────────────────────────────────
-  const TabFeedback = () => {
-    const items = feedback.filter(f=>f.type!=="agent_application");
-    const bgMap = {bug:"#FCEBEB",feature:"#EEF0FB",exit_survey:"#FBF3EC",cancellation_feedback:"#FBF3EC"};
-    const txMap = {bug:"#A32D2D",feature:"#4B5EC4",exit_survey:"#C07A3A",cancellation_feedback:"#C07A3A"};
-    return (
-      <div>
-        <div style={{fontSize:13,color:"#A8A09A",marginBottom:14}}>{items.length} items</div>
-        {items.map((f,i)=>(
-          <div key={i} style={S.card}>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,marginBottom:8}}>
-              <div style={{display:"flex",alignItems:"center",gap:8}}>
-                <span style={{display:"inline-block",padding:"2px 8px",borderRadius:20,fontSize:11,fontWeight:700,background:bgMap[f.type]||"#F4F0EA",color:txMap[f.type]||"#6B635A"}}>{f.type||"general"}</span>
-                {f.subject&&<span style={{fontSize:13,fontWeight:700,color:"#2A2723"}}>{f.subject}</span>}
-              </div>
-              <div style={{fontSize:11,color:"#C9BFA8",flexShrink:0}}>{fmtDate(f.created_at)}</div>
-            </div>
-            <div style={{fontSize:13,color:"#5E574F",lineHeight:1.65,whiteSpace:"pre-wrap"}}>{f.message}</div>
-            {f.email&&<div style={{fontSize:11,color:"#A8A09A",marginTop:8}}>From: {f.email}{f.page?` · ${f.page}`:""}</div>}
-          </div>
-        ))}
-        {items.length===0&&<div style={{fontSize:13,color:"#C9BFA8",fontStyle:"italic"}}>No feedback yet.</div>}
-      </div>
-    );
-  };
-
-  // ── AFFILIATES ─────────────────────────────────────────────────────────────
-  const TabAffiliates = () => {
-    const affiliated = users.filter(u=>u.referred_by);
-    if (affiliated.length===0) return (
-      <div style={{textAlign:"center",padding:"60px 24px"}}>
-        <div style={{fontSize:40,marginBottom:16}}>📣</div>
-        <div style={{fontFamily:"Georgia,serif",fontSize:20,color:"#234A3D",marginBottom:8}}>No affiliate signups yet</div>
-      </div>
-    );
-    const byCode = affiliated.reduce((acc,u) => { const c=u.referred_by; if(!acc[c])acc[c]=[]; acc[c].push(u); return acc; }, {});
-    return (
-      <div>
-        <div style={{fontSize:13,color:"#A8A09A",marginBottom:14}}>{affiliated.length} users from {Object.keys(byCode).length} source{Object.keys(byCode).length!==1?"s":""}</div>
-        {Object.entries(byCode).sort((a,b)=>b[1].length-a[1].length).map(([code,usrs])=>(
-          <div key={code} style={{...S.card,marginBottom:16}}>
-            <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:14,paddingBottom:12,borderBottom:"1px solid #F0EAE0"}}>
-              <span style={{fontSize:22}}>📣</span>
-              <div style={{flex:1}}>
-                <div style={{fontSize:16,fontWeight:700,color:"#234A3D"}}>{code}</div>
-                <div style={{fontSize:12,color:"#A8A09A",marginTop:2}}>{usrs.length} signup{usrs.length!==1?"s":""} · {usrs.filter(u=>u.plan&&u.plan!=="free").length} paid</div>
-              </div>
-              <div style={{textAlign:"right"}}>
-                <div style={{fontFamily:"Georgia,serif",fontSize:26,fontWeight:600,color:usrs.filter(u=>u.plan&&u.plan!=="free").length>0?"#234A3D":"#C9BFA8"}}>{usrs.filter(u=>u.plan&&u.plan!=="free").length}</div>
-                <div style={{fontSize:10,fontWeight:700,letterSpacing:1,textTransform:"uppercase",color:"#A8A09A"}}>conversions</div>
+        <div style={{ marginTop: 22, paddingTop: 14, borderTop: "1px solid #F0EAE0" }}>
+          {!confirmDel ? (
+            <button className="ad-btn dng" onClick={() => setConfirmDel(true)}><AdIcon n="trash" size={16} />Delete this user</button>
+          ) : (
+            <div style={{ background: "#FCEBEB", borderRadius: 10, padding: 12 }}>
+              <div style={{ fontWeight: 700, color: "#7A2020", marginBottom: 4 }}>Delete {u.name || "this user"}?</div>
+              <div style={{ fontSize: 13, color: "#7A2020", marginBottom: 10 }}>This removes their login, their homes, and their files right away. It can't be undone.{adIsPaid(u) ? " They're on a paid plan, so check Stripe for an active subscription first." : ""}</div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="ad-btn" onClick={() => setConfirmDel(false)} disabled={deleting}>Cancel</button>
+                <button className="ad-btn dngf" onClick={del} disabled={deleting}>{deleting ? "Deleting…" : "Delete permanently"}</button>
               </div>
             </div>
-            {usrs.map((u,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 0",borderBottom:i<usrs.length-1?"1px solid #F8F4EE":"none"}}>
-                {avatar(u.name)}
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{fontSize:13,fontWeight:600,color:"#2A2723"}}>{u.name||"—"}</div>
-                  {u.address&&<div style={{fontSize:11,color:"#A8A09A"}}>{u.address.split(",")[0]}</div>}
-                </div>
-                <span style={S.planBadge(fmtPlan(u.plan))}>{fmtPlan(u.plan)}</span>
-                <div style={{fontSize:11,color:"#C9BFA8",flexShrink:0}}>{fmtDate(u.created_at)}</div>
-              </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdUsers({ users, feedback, selectedId, setSelectedId, search, setSearch, planFilter, setPlanFilter, onSave, onDelete, onExport, goFeedback, capped }) {
+  const [limit, setLimit] = useState(120);
+  const q = search.trim().toLowerCase();
+  const filtered = useMemo(() => users.filter(u => {
+    const pl = adPlan(u);
+    if (planFilter === "paid" ? !adIsPaid(u) : planFilter === "gift" ? !u.gift_agent_token : planFilter !== "all" && pl !== planFilter) return false;
+    if (!q) return true;
+    return [u.name, u.address, u.referred_by, u.admin_notes].some(v => String(v || "").toLowerCase().includes(q));
+  }), [users, planFilter, q]);
+  const sel = users.find(u => u.user_id === selectedId) || null;
+  const chips = [["all", "All"], ["paid", "Paid"], ["free", "Free"], ["plus", "Plus"], ["pro", "Pro"], ["gift", "Gift"]];
+  return (
+    <div className={"ad-users" + (sel ? " has-sel" : "")}>
+      <div className="ad-list">
+        <div className="ad-card">
+          <div className="ad-pad" style={{ paddingBottom: 8 }}>
+            <label className="sr-only" htmlFor="ad-usearch" style={{ position: "absolute", left: -9999 }}>Search users</label>
+            <input id="ad-usearch" className="ad-field" type="search" value={search} onChange={e => { setSearch(e.target.value); setLimit(120); }} placeholder="Search name, city, or source" />
+            <div className="ad-chips" style={{ marginTop: 10 }}>
+              {chips.map(([k, l]) => <button key={k} className={"ad-chip" + (planFilter === k ? " on" : "")} onClick={() => { setPlanFilter(k); setLimit(120); }}>{l}</button>)}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", marginTop: 10, gap: 8 }}>
+              <div className="ad-mute" style={{ flex: 1 }}>{filtered.length} of {users.length} users{capped ? " (newest 500)" : ""}</div>
+              <button className="ad-btn sm" onClick={onExport}><AdIcon n="download" size={15} />Export CSV</button>
+            </div>
+          </div>
+          <div style={{ borderTop: "1px solid #F0EAE0" }}>
+            {filtered.slice(0, limit).map(u => (
+              <button key={u.user_id} className={"ad-row" + (u.user_id === selectedId ? " sel" : "")} onClick={() => setSelectedId(u.user_id)}>
+                <div className="ad-av">{adInitial(u.name)}</div>
+                <div className="ad-grow"><div className="ad-name">{u.name || "No name"}</div><div className="ad-mute">{adCityLine(u) || "No address yet"}</div></div>
+                <div style={{ textAlign: "right" }}><AdPlanPill u={u} /><div className="ad-mute" style={{ marginTop: 3 }}>{adFmtDate(u.created_at)}</div></div>
+              </button>
             ))}
+            {filtered.length === 0 && <div className="ad-empty"><b>No users match</b>Try a different search or plan.</div>}
+            {filtered.length > limit && <div style={{ padding: 12 }}><button className="ad-btn" style={{ width: "100%" }} onClick={() => setLimit(l => l + 120)}>Show more ({filtered.length - limit} left)</button></div>}
           </div>
-        ))}
+        </div>
       </div>
-    );
-  };
+      <div className="ad-detail">
+        {sel
+          ? <AdUserDetail key={sel.user_id} u={sel} feedback={feedback} onSave={onSave} onDelete={onDelete} onBack={() => setSelectedId(null)} goFeedback={goFeedback} />
+          : <div className="ad-card"><div className="ad-empty"><b>Select a user</b>Their plan, notes, and gift date open here.</div></div>}
+      </div>
+    </div>
+  );
+}
 
-  // ── AGENTS ─────────────────────────────────────────────────────────────────
-  const TabAgents = () => {
-    const redemptionCounts = redemptions.reduce((acc, r) => { const k=String(r.agent_token); acc[k]=(acc[k]||0)+1; return acc; }, {});
-    const sendCounts = giftSends.reduce((acc, s) => { const k=String(s.agent_token); acc[k]=(acc[k]||0)+1; return acc; }, {});
-    return (
-      <div>
-        {["pending","approved","inactive","rejected"].map(status=>{
-          const list = agents.filter(a=>a.status===status);
-          return (
-            <div key={status}>
-              <div style={S.secHdr}>{status.toUpperCase()} ({list.length})</div>
-              {list.map(agent=>{
-                const rc = redemptionCounts[String(agent.token)] || 0;
-                const sc = sendCounts[String(agent.token)] || 0;
-                const isPending=status==="pending", isApproved=status==="approved", isInactive=status==="inactive";
+// ── Agents ───────────────────────────────────────────────────────────────────
+function AdAgents({ agents, redemptions, sends, onAgent, acting, notify }) {
+  const rc = redemptions.reduce((m, r) => { const k = String(r.agent_token); m[k] = (m[k] || 0) + 1; return m; }, {});
+  const sc = sends.reduce((m, r) => { const k = String(r.agent_token); m[k] = (m[k] || 0) + 1; return m; }, {});
+  const groups = [["pending", "Waiting for review"], ["approved", "Active"], ["inactive", "Inactive"], ["rejected", "Rejected"]];
+  return (
+    <div className="ad-gap">
+      {groups.map(([st, label]) => {
+        const list = agents.filter(a => a.status === st);
+        if (!list.length && st !== "pending") return null;
+        return (
+          <div key={st}>
+            <div className="ad-sec">{label} ({list.length})</div>
+            {list.length === 0 && <div className="ad-card"><div className="ad-empty"><b>Nothing waiting</b>New agent applications show up here.</div></div>}
+            <div className="ad-gap" style={{ gap: 10 }}>
+              {list.map(a => {
+                const busy = acting === a.id, link = a.gift_code ? "https://www.trysteadwell.app/gift/" + a.gift_code : "";
                 return (
-                  <div key={agent.id} style={S.card}>
-                    <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:12}}>
-                      <div style={{flex:1,minWidth:0}}>
-                        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:5,flexWrap:"wrap"}}>
-                          <span style={{fontSize:14,fontWeight:700,color:"#2A2723"}}>{agent.name}</span>
-                          <span style={S.badge(agent.status)}>{agent.status}</span>
-                          {agent.headshot_url&&<span style={{fontSize:11,color:"#2E7050",fontWeight:700}}>✓ Photo</span>}
-                          {agent.onboarded_at&&<span style={{fontSize:11,color:"#2E7050",fontWeight:700}}>✓ Profile</span>}
-                          {sc>0&&<span style={{fontSize:11,fontWeight:700,background:"#EEF0FB",color:"#4B5EC4",borderRadius:20,padding:"2px 8px"}}>{sc} sent</span>}
-                          {rc>0&&<span style={{fontSize:11,fontWeight:700,background:"#EAF3EC",color:"#2E7050",borderRadius:20,padding:"2px 8px"}}>{rc} redeemed</span>}
-                        </div>
-                        <div style={{fontSize:12,color:"#7A7370",marginBottom:2}}>{agent.email}{agent.brokerage?` · ${agent.brokerage}`:""}</div>
-                        <div style={{fontSize:11,color:"#A8A09A"}}>Market: {agent.market||"—"} · Closings/yr: {agent.volume||"—"}</div>
-                        {agent.note&&<div style={{fontSize:11,color:"#7A7370",marginTop:5,fontStyle:"italic"}}>"{agent.note}"</div>}
-                        <div style={{marginTop:6,display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}>
-                          <a href={`/agent`} target="_blank" style={{fontSize:11,color:"#C16140"}}>Agent portal ↗</a>
-                          {isApproved&&agent.gift_code&&(
-                            <>
-                              <span style={{fontSize:11,fontWeight:700,color:"#234A3D"}}>trysteadwell.app/gift/{agent.gift_code}</span>
-                              <button onClick={()=>{navigator.clipboard.writeText(`https://www.trysteadwell.app/gift/${agent.gift_code}`);notify("✓ Gift link copied!");}} style={{...S.btn("ghost"),padding:"3px 8px",fontSize:11}}>Copy</button>
-                              <a href={`/print-card/${agent.gift_code}`} target="_blank" style={{...S.btn("primary"),padding:"3px 8px",fontSize:11,textDecoration:"none",display:"inline-block"}}>Print card ↗</a>
-                            </>
-                          )}
-                        </div>
-                        <div style={{fontSize:10,color:"#C9BFA8",marginTop:5}}>{fmtDate(agent.created_at)}</div>
+                  <div className="ad-card" key={a.id}>
+                    <div className="ad-pad">
+                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 700, fontSize: 15 }}>{a.name}</span>
+                        <span className={"ad-pill" + (st === "approved" ? " pro" : st === "rejected" ? " bad" : st === "pending" ? " warn" : "")}>{st}</span>
+                        {a.headshot_url && <span className="ad-pill pro">Photo</span>}
+                        {a.onboarded_at && <span className="ad-pill pro">Profile done</span>}
+                        {(sc[String(a.token)] || 0) > 0 && <span className="ad-pill plus">{sc[String(a.token)]} sent</span>}
+                        {(rc[String(a.token)] || 0) > 0 && <span className="ad-pill pro">{rc[String(a.token)]} redeemed</span>}
                       </div>
-                      <div style={{display:"flex",flexDirection:"column",gap:6,flexShrink:0}}>
-                        {isPending&&(<>
-                          <button onClick={()=>approve(agent)} disabled={acting===agent.id} style={{...S.btn("primary"),opacity:acting===agent.id?.6:1}}>{acting===agent.id?"…":"Approve →"}</button>
-                          <button onClick={()=>reject(agent)} disabled={acting===agent.id} style={S.btn("danger")}>Reject</button>
-                        </>)}
-                        {isApproved&&<button onClick={()=>deactivate(agent)} disabled={acting===agent.id} style={S.btn("warning")}>Deactivate</button>}
-                        {isInactive&&<button onClick={()=>reactivate(agent)} disabled={acting===agent.id} style={S.btn("success")}>Reactivate</button>}
-                        <button onClick={()=>deleteAgent(agent)} disabled={acting===agent.id} style={S.btn("ghost")}>Delete</button>
+                      <div className="ad-mute" style={{ whiteSpace: "normal", marginTop: 6 }}>
+                        {a.email && <a href={"mailto:" + a.email}>{a.email}</a>}{a.brokerage ? ", " + a.brokerage : ""}
+                      </div>
+                      <div className="ad-mute" style={{ whiteSpace: "normal" }}>Market: {a.market || "not given"}. Closings a year: {a.volume || "not given"}. Applied {adFmtDate(a.created_at)}.</div>
+                      {a.note && <div style={{ fontSize: 13, marginTop: 6, fontStyle: "italic", color: "#5A524A" }}>"{a.note}"</div>}
+                      {st === "approved" && link && (
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
+                          <span style={{ fontSize: 12, fontWeight: 700, color: "#234A3D", wordBreak: "break-all" }}>trysteadwell.app/gift/{a.gift_code}</span>
+                          <button className="ad-btn sm" onClick={() => { navigator.clipboard && navigator.clipboard.writeText(link); notify("Gift link copied"); }}>Copy link</button>
+                          <a className="ad-btn sm" href={"/print-card/" + a.gift_code} target="_blank" rel="noreferrer">Print card<AdIcon n="ext" size={14} /></a>
+                        </div>
+                      )}
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+                        {st === "pending" && <><button className="ad-btn pri" disabled={busy} onClick={() => onAgent("approve", a)}>{busy ? "Working…" : "Approve"}</button><button className="ad-btn" disabled={busy} onClick={() => onAgent("reject", a)}>Reject</button></>}
+                        {st === "approved" && <button className="ad-btn" disabled={busy} onClick={() => onAgent("deactivate", a)}>Deactivate</button>}
+                        {st === "inactive" && <button className="ad-btn" disabled={busy} onClick={() => onAgent("reactivate", a)}>Reactivate</button>}
+                        {st === "approved" && <a className="ad-btn" href="/agent" target="_blank" rel="noreferrer">Agent portal<AdIcon n="ext" size={14} /></a>}
+                        <button className="ad-btn dng" disabled={busy} onClick={() => onAgent("delete", a)}>Delete</button>
                       </div>
                     </div>
                   </div>
                 );
               })}
-              {list.length===0&&<div style={{fontSize:12,color:"#C9BFA8",fontStyle:"italic",marginBottom:6}}>None.</div>}
             </div>
-          );
-        })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Feedback ─────────────────────────────────────────────────────────────────
+function adFbGroup(f) { const t = f.type; return t === "bug" ? "bug" : t === "feature" ? "idea" : (t === "exit_survey" || t === "cancellation_feedback") ? "cancel" : "other"; }
+function adFbLabel(f) { const g = adFbGroup(f); return g === "bug" ? "Bug" : g === "idea" ? "Idea" : g === "cancel" ? "Cancellation" : (f.type ? String(f.type).replace(/_/g, " ") : "General"); }
+function AdFeedback({ feedback, users, onRead, onReadAll, onDelete, openUser }) {
+  const items = feedback.filter(f => f.type !== "agent_application");
+  const unread = items.filter(f => !f.read_at);
+  const [filter, setFilter] = useState(null);
+  const [confirmId, setConfirmId] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const eff = filter || (unread.length ? "unread" : "all");
+  const count = g => items.filter(f => adFbGroup(f) === g).length;
+  const chips = [["unread", "Unread", unread.length], ["all", "All", items.length], ["bug", "Bugs", count("bug")], ["idea", "Ideas", count("idea")], ["cancel", "Cancellations", count("cancel")]];
+  const shown = items.filter(f => eff === "all" ? true : eff === "unread" ? !f.read_at : adFbGroup(f) === eff);
+  const known = new Set(users.map(u => u.user_id));
+  return (
+    <div className="ad-gap">
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <div className="ad-chips" style={{ flex: 1 }}>{chips.map(([k, l, n]) => <button key={k} className={"ad-chip" + (eff === k ? " on" : "")} onClick={() => setFilter(k)}>{l} ({n})</button>)}</div>
+        {unread.length > 0 && <button className="ad-btn sm" onClick={onReadAll}><AdIcon n="check" size={15} />Mark all read</button>}
       </div>
-    );
-  };
-
-  // ── DATABASE ───────────────────────────────────────────────────────────────
-  const TabDatabase = () => {
-    const cfg = DB_TABLES[dbTable] || {};
-    const editableCols = cfg.editableCols || [];
-    const pk = cfg.pk || "id";
-
-    const dbFiltered = dbRows.filter(row => {
-      if (!dbSearch) return true;
-      const q = dbSearch.toLowerCase();
-      return Object.values(row).some(v => String(v||"").toLowerCase().includes(q));
-    });
-    const totalPages = Math.ceil(dbFiltered.length / DB_PAGE_SIZE);
-    const pageRows = dbFiltered.slice(dbPage * DB_PAGE_SIZE, (dbPage+1) * DB_PAGE_SIZE);
-
-    const fmtCell = (v) => {
-      if (v === null || v === undefined) return "";
-      if (typeof v === "boolean") return v ? "✓" : "✗";
-      const s = String(v);
-      if (s.length > 60) return s.substring(0,60) + "…";
-      return s;
-    };
-
-    const isEditable = (col) => editableCols.includes(col);
-
-    return (
-      <div>
-        {/* Table selector + controls */}
-        <div style={{display:"flex",gap:10,alignItems:"center",marginBottom:14,flexWrap:"wrap"}}>
-          <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
-            {Object.keys(DB_TABLES).map(t=>(
-              <button key={t} onClick={()=>{setDbTable(t);loadDbTable(t);}}
-                style={{padding:"7px 14px",border:"1.5px solid",borderRadius:8,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit",
-                  background:dbTable===t?"#234A3D":"#fff",color:dbTable===t?"#F4EDDF":"#7A7370",borderColor:dbTable===t?"#234A3D":"#E6DECF"}}>
-                {t}
+      {shown.length === 0 && <div className="ad-card"><div className="ad-empty"><b>{eff === "unread" ? "No unread feedback" : "Nothing here"}</b>{eff === "unread" ? "You're all caught up." : "Feedback from the app shows up here."}</div></div>}
+      {shown.map(f => (
+        <div className="ad-card" key={f.id} style={f.read_at ? {} : { borderColor: "#C9A58F" }}>
+          <div className="ad-pad">
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              {!f.read_at && <span title="Unread" aria-label="Unread" style={{ width: 9, height: 9, borderRadius: "50%", background: "#C16140", flexShrink: 0 }} />}
+              <span className={"ad-pill" + (adFbGroup(f) === "bug" ? " bad" : adFbGroup(f) === "idea" ? " plus" : adFbGroup(f) === "cancel" ? " warn" : "")}>{adFbLabel(f)}</span>
+              {f.subject && <span style={{ fontWeight: 700 }}>{f.subject}</span>}
+              <span className="ad-mute" style={{ marginLeft: "auto" }}>{adAgo(f.created_at)}</span>
+            </div>
+            <div style={{ fontSize: 14, lineHeight: 1.6, whiteSpace: "pre-wrap", marginTop: 8, overflowWrap: "anywhere" }}>{f.message}</div>
+            {(f.email || f.page) && <div className="ad-mute" style={{ whiteSpace: "normal", marginTop: 8 }}>{f.email ? "From " + f.email : ""}{f.email && f.page ? ", " : ""}{f.page ? "on " + f.page : ""}</div>}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+              <button className="ad-btn sm" onClick={async () => { setBusyId(f.id); await onRead(f.id, !f.read_at); setBusyId(null); }} disabled={busyId === f.id}>
+                <AdIcon n="check" size={15} />{f.read_at ? "Mark unread" : "Mark read"}
               </button>
+              {f.email && <a className="ad-btn sm" href={"mailto:" + f.email + "?subject=" + encodeURIComponent("Re: " + (f.subject || "your Steadwell feedback"))}><AdIcon n="mail" size={15} />Reply</a>}
+              {f.user_id && known.has(f.user_id) && <button className="ad-btn sm" onClick={() => openUser(f.user_id)}><AdIcon n="users" size={15} />View user</button>}
+              {confirmId === f.id ? (
+                <>
+                  <button className="ad-btn sm dngf" disabled={busyId === f.id} onClick={async () => { setBusyId(f.id); const ok = await onDelete(f.id); setBusyId(null); if (ok) setConfirmId(null); }}>{busyId === f.id ? "Deleting…" : "Delete for good"}</button>
+                  <button className="ad-btn sm" onClick={() => setConfirmId(null)}>Cancel</button>
+                </>
+              ) : <button className="ad-btn sm dng" onClick={() => setConfirmId(f.id)}><AdIcon n="trash" size={15} />Delete</button>}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── Growth ───────────────────────────────────────────────────────────────────
+function AdGrowth({ users, agents, redemptions, sends, filterSource }) {
+  const now = Date.now(), W = 7 * 864e5;
+  const weeks = Array.from({ length: 8 }, (_, i) => { const end = now - (7 - i) * W, start = end - W; return { start, count: users.filter(u => { const t = new Date(u.created_at).getTime(); return t > start && t <= end; }).length }; });
+  const max = Math.max(1, ...weeks.map(w => w.count));
+  const plans = ["free", "plus", "pro"].map(p => ({ p, n: users.filter(u => adPlan(u) === p).length }));
+  const total = Math.max(1, users.length);
+  const src = {};
+  users.forEach(u => { const k = u.referred_by || ""; if (!k) return; src[k] = src[k] || { k, n: 0, paid: 0 }; src[k].n++; if (adIsPaid(u)) src[k].paid++; });
+  const srcList = Object.values(src).sort((a, b) => b.n - a.n);
+  const direct = users.filter(u => !u.referred_by).length;
+  const active = agents.filter(a => a.status === "approved").length;
+  return (
+    <div className="ad-two" style={{ alignItems: "start" }}>
+      <div className="ad-gap">
+        <div className="ad-card"><div className="ad-pad">
+          <div className="ad-sec">Signups, last 8 weeks</div>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 6, height: 120 }} role="img" aria-label={"Signups per week: " + weeks.map(w => w.count).join(", ")}>
+            {weeks.map((w, i) => (
+              <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%", gap: 4 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#234A3D" }}>{w.count || ""}</div>
+                <div style={{ width: "100%", maxWidth: 40, background: "#234A3D", borderRadius: "4px 4px 0 0", height: Math.max(4, (w.count / max) * 80) }} />
+                <div style={{ fontSize: 11, color: "#6B635A", whiteSpace: "nowrap" }}>{new Date(w.start + W).toLocaleDateString("en-US", { month: "numeric", day: "numeric" })}</div>
+              </div>
             ))}
           </div>
-          <input value={dbSearch} onChange={e=>{setDbSearch(e.target.value);setDbPage(0);}} placeholder="Search all columns…"
-            style={{...S.input,minWidth:200,fontSize:13,flex:1}} />
-          <div style={{fontSize:12,color:"#A8A09A",whiteSpace:"nowrap"}}>{dbFiltered.length} rows</div>
-          <button onClick={()=>loadDbTable(dbTable)} style={S.btn("primary")}>{dbLoading?"…":"↻"}</button>
-        </div>
-
-        {dbLoading
-          ? <div style={{textAlign:"center",padding:"40px",color:"#A8A09A"}}>Loading {dbTable}…</div>
-          : dbCols.length === 0
-            ? <div style={{textAlign:"center",padding:"40px",color:"#A8A09A"}}>No data in {dbTable}.</div>
-            : <>
-                <div style={{overflowX:"auto",borderRadius:12,border:"1.5px solid #E6DECF",marginBottom:12}}>
-                  <table style={{width:"100%",borderCollapse:"collapse",fontSize:12,background:"#fff"}}>
-                    <thead>
-                      <tr style={{background:"#F8F4EE",borderBottom:"1.5px solid #E6DECF"}}>
-                        {dbCols.map(col=>(
-                          <th key={col} style={{padding:"9px 12px",textAlign:"left",fontSize:10,fontWeight:700,letterSpacing:.6,textTransform:"uppercase",color:isEditable(col)?"#234A3D":"#A8A09A",whiteSpace:"nowrap",borderRight:"1px solid #F0EAE0"}}>
-                            {col}{isEditable(col)&&<span style={{marginLeft:4,fontSize:9,opacity:.6}}>✎</span>}
-                          </th>
-                        ))}
-                        <th style={{padding:"9px 12px",fontSize:10,fontWeight:700,letterSpacing:.6,textTransform:"uppercase",color:"#A8A09A"}}>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {pageRows.map((row,ri)=>(
-                        <tr key={ri} style={{borderBottom:"1px solid #F0EAE0",background:ri%2===0?"#fff":"#FDFAF6"}}>
-                          {dbCols.map(col=>{
-                            const cellKey = `${row[pk]}-${col}`;
-                            const isEditingThis = dbEditCell===cellKey;
-                            const isSavingThis  = dbSaving===cellKey;
-                            const editable = isEditable(col);
-                            return (
-                              <td key={col} style={{padding:"8px 12px",maxWidth:200,borderRight:"1px solid #F8F4EE",verticalAlign:"top"}}>
-                                {isEditingThis ? (
-                                  <div style={{display:"flex",gap:4,alignItems:"center",minWidth:120}}>
-                                    <input value={dbEditVal} onChange={e=>setDbEditVal(e.target.value)}
-                                      style={{...S.input,fontSize:11,padding:"3px 6px",width:"100%"}}
-                                      onKeyDown={e=>{if(e.key==="Enter")saveDbCell(row,col);if(e.key==="Escape")setDbEditCell(null);}}
-                                      autoFocus/>
-                                    <button onClick={()=>saveDbCell(row,col)} disabled={isSavingThis} style={{...S.btn("primary"),padding:"3px 6px",fontSize:10}}>{isSavingThis?"…":"✓"}</button>
-                                    <button onClick={()=>setDbEditCell(null)} style={{...S.btn("ghost"),padding:"3px 4px",fontSize:10}}>✕</button>
-                                  </div>
-                                ) : (
-                                  <span
-                                    onClick={editable?()=>{setDbEditCell(cellKey);setDbEditVal(String(row[col]??"")); }:undefined}
-                                    style={{color:row[col]!=null?"#2A2723":"#C9BFA8",cursor:editable?"pointer":"default",display:"block",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",maxWidth:180,padding:editable?"2px 4px":"0",borderRadius:4,border:editable?"1px solid transparent":"none"}}
-                                    title={editable?"Click to edit":String(row[col]??"")}>
-                                    {fmtCell(row[col])}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                          <td style={{padding:"8px 12px",whiteSpace:"nowrap"}}>
-                            <button onClick={()=>deleteDbRow(row)} style={{...S.btn("danger"),padding:"3px 8px",fontSize:11}}>Delete</button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {/* Pagination */}
-                {totalPages > 1 && (
-                  <div style={{display:"flex",gap:8,alignItems:"center",justifyContent:"center"}}>
-                    <button onClick={()=>setDbPage(p=>Math.max(0,p-1))} disabled={dbPage===0} style={S.btn("ghost")}>← Prev</button>
-                    <span style={{fontSize:12,color:"#A8A09A"}}>Page {dbPage+1} of {totalPages}</span>
-                    <button onClick={()=>setDbPage(p=>Math.min(totalPages-1,p+1))} disabled={dbPage>=totalPages-1} style={S.btn("ghost")}>Next →</button>
-                  </div>
-                )}
-              </>
-        }
+          <div className="ad-mute" style={{ marginTop: 6 }}>Each bar ends on the date shown.</div>
+        </div></div>
+        <div className="ad-card"><div className="ad-pad">
+          <div className="ad-sec">Plans</div>
+          <div style={{ display: "flex", height: 12, borderRadius: 6, overflow: "hidden", background: "#F0EAE0" }}>
+            {plans.map(x => <div key={x.p} style={{ width: (x.n / total * 100) + "%", background: x.p === "pro" ? "#234A3D" : x.p === "plus" ? "#6F9C84" : "#D6CCB6" }} />)}
+          </div>
+          <div style={{ display: "flex", gap: 16, marginTop: 10, flexWrap: "wrap" }}>
+            {plans.map(x => <div key={x.p}><b style={{ fontFamily: "Georgia,serif", fontSize: 20, color: "#234A3D" }}>{x.n}</b> <span className="ad-mute">{x.p} ({Math.round(x.n / total * 100)}%)</span></div>)}
+          </div>
+        </div></div>
       </div>
-    );
-  };
-
-  const TABS = [
-    {id:"dashboard",  label:"Dashboard"},
-    {id:"users",      label:`Users (${users.length})`},
-    {id:"feedback",   label:`Feedback (${feedback.filter(f=>f.type!=="agent_application").length})${stats?.feedbackUnread>0?" ●":""}`},
-    {id:"affiliates", label:`Sources (${users.filter(u=>u.referred_by).length})`},
-    {id:"agents",     label:`Agents${stats?.agentsPending>0?" ● "+stats.agentsPending:""}`},
-    {id:"database",   label:"Database"},
-  ];
-
-  return (
-    <div style={S.page}>
-      <div style={S.hdr}>
-        <svg viewBox="0 0 48 48" fill="none" width="24" height="24"><path d="M15 33 L15 21 L24 13 L33 21 L33 33" stroke="#F4EDDF" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"/><path d="M21 34 L21 27.5 A3 3 0 0 1 27 27.5 L27 34" stroke="#F4EDDF" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"/><path d="M11 34.5 L37 34.5" stroke="#F4EDDF" strokeWidth="2.8" strokeLinecap="round"/><circle cx="24" cy="18.3" r="1.5" fill="#D2876A"/></svg>
-        <span style={S.hdrTtl}>Steadwell Admin</span>
-        <div style={{marginLeft:"auto",display:"flex",gap:8,alignItems:"center"}}>
-          <span style={{fontSize:11,color:"rgba(244,237,223,.5)"}}>{new Date().toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})}</span>
-          <button onClick={()=>{ sessionStorage.setItem("sw_admin_view_app","1"); window.location.href="/"; }}
-            style={{background:"rgba(255,255,255,.08)",border:"1px solid rgba(255,255,255,.15)",color:"rgba(244,237,223,.7)",borderRadius:8,padding:"6px 14px",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit"}}>
-            View app ↗
-          </button>
-          <button onClick={loadAll} style={{background:"rgba(255,255,255,.1)",border:"1px solid rgba(255,255,255,.15)",color:"#F4EDDF",borderRadius:8,padding:"6px 14px",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit"}}>
-            {loading?"Loading…":"↻ Refresh"}
-          </button>
-        </div>
-      </div>
-      {/* System alert banner -- shows regardless of which tab is active, since
-          these are operational issues (e.g. a stripe-webhook crash) rather
-          than something scoped to one tab. Populated by system_alerts, which
-          server-side functions write to on an internal error. */}
-      {alerts.length > 0 && (
-        <div style={{background:"#FDEDEA", borderBottom:"2px solid #C0392B", padding:"10px 24px"}}>
-          {alerts.map(a => (
-            <div key={a.id} style={{display:"flex", alignItems:"center", gap:12, padding:"4px 0", fontSize:13}}>
-              <span style={{color:"#A32D2D", fontWeight:700, flexShrink:0}}>⚠ {a.source}</span>
-              <span style={{color:"#7A2020", flex:1}}>{a.message}</span>
-              <span style={{color:"#A8A09A", fontSize:11, flexShrink:0}}>{new Date(a.created_at).toLocaleString()}</span>
-              <button onClick={()=>resolveAlert(a.id)} disabled={resolvingAlert===a.id}
-                style={{background:"#fff", border:"1px solid #C0392B", color:"#A32D2D", borderRadius:6, padding:"3px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit", flexShrink:0}}>
-                {resolvingAlert===a.id ? "…" : "Resolve"}
-              </button>
-            </div>
+      <div className="ad-gap">
+        <div className="ad-card">
+          <div className="ad-pad" style={{ paddingBottom: 6 }}><div className="ad-sec" style={{ margin: 0 }}>Where people come from</div></div>
+          {srcList.map(s => (
+            <button key={s.k} className="ad-row" onClick={() => filterSource(s.k)}>
+              <div className="ad-grow"><div className="ad-name">{s.k}</div><div className="ad-bar" style={{ marginTop: 5 }}><i style={{ width: (s.n / total * 100) + "%" }} /></div></div>
+              <div style={{ textAlign: "right" }}><b>{s.n}</b><div className="ad-mute">{s.paid} paid</div></div>
+            </button>
           ))}
+          <div className="ad-row"><div className="ad-grow ad-mute">No source recorded</div><b>{direct}</b></div>
         </div>
-      )}
-      <div style={S.tabBar}>
-        {TABS.map(t=><button key={t.id} style={S.tab(tab===t.id)} onClick={()=>setTab(t.id)}>{t.label}</button>)}
-      </div>
-      <div style={S.body}>
-        {msg&&<div style={S.msgBox(msgType)} onClick={()=>setMsg(null)}>{msg} <span style={{float:"right",cursor:"pointer",opacity:.5}}>✕</span></div>}
-        {tab==="dashboard"  &&<TabDashboard/>}
-        {tab==="users"      &&<TabUsers/>}
-        {tab==="feedback"   &&<TabFeedback/>}
-        {tab==="affiliates" &&<TabAffiliates/>}
-        {tab==="agents"     &&<TabAgents/>}
-        {tab==="database"   &&<TabDatabase/>}
+        <div className="ad-card"><div className="ad-pad">
+          <div className="ad-sec">Agent program</div>
+          <div className="ad-tiles" style={{ gridTemplateColumns: "repeat(3,minmax(0,1fr))" }}>
+            <div className="ad-tile"><b>{active}</b><span>Active agents</span></div>
+            <div className="ad-tile"><b>{sends.length}</b><span>Gifts sent</span></div>
+            <div className="ad-tile"><b>{redemptions.length}</b><span>Redeemed</span></div>
+          </div>
+          {sends.length > 0 && <div className="ad-mute" style={{ marginTop: 8, whiteSpace: "normal" }}>{Math.round(redemptions.length / sends.length * 100)}% of gifts sent have been redeemed.</div>}
+        </div></div>
       </div>
     </div>
   );
 }
+
+// ── Map ──────────────────────────────────────────────────────────────────────
+function AdMap({ users }) {
+  const [mode, setMode] = useState("states");
+  const [who, setWho] = useState("all");
+  const [source, setSource] = useState("all");
+  const [zoom, setZoom] = useState("all");
+  const [sel, setSel] = useState(null);
+  const [shapes, setShapes] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let on = true;
+    setFailed(false);
+    adLoadStates().then(s => { if (on) setShapes(s); }).catch(() => { if (on) setFailed(true); });
+    return () => { on = false; };
+  }, [attempt]);
+  const sources = useMemo(() => Array.from(new Set(users.map(u => u.referred_by).filter(Boolean))).sort(), [users]);
+  const data = useMemo(() => adMapData(users, who, source), [users, who, source]);
+  const stateMap = useMemo(() => Object.fromEntries(data.states.map(s => [s.key, s])), [data]);
+  const maxState = Math.max(1, ...data.states.map(s => s.n));
+  const shade = n => !n ? "#EFE8DA" : ["#D3E2D6", "#A5C6B0", "#6C9F85", "#3E7360", "#234A3D"][Math.min(4, Math.floor(n / maxState * 5))];
+  const vb = useMemo(() => {
+    if (zoom === "all" || !shapes) return [0, 0, 975, 610];
+    const sh = shapes.find(s => s.abbr === zoom);
+    if (!sh) return [0, 0, 975, 610];
+    let [x0, y0, x1, y1] = sh.bbox;
+    const pad = Math.max(x1 - x0, y1 - y0) * 0.14;
+    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    let w = x1 - x0, h = y1 - y0;
+    const ar = 975 / 610;
+    if (w / h < ar) { const nw = h * ar; x0 -= (nw - w) / 2; w = nw; } else { const nh = w / ar; y0 -= (nh - h) / 2; h = nh; }
+    return [x0, y0, w, h];
+  }, [zoom, shapes]);
+  const f = vb[2] / 975;
+  const selState = sel && sel.t === "state" ? stateMap[sel.k] : null;
+  const selArea = sel && sel.t === "area" ? data.areas.find(a => a.key === sel.k) : null;
+  const info = selState ? { title: AD_STATE_NAMES[selState.key] || selState.key, n: selState.n, paid: selState.paid, cities: selState.cityList }
+    : selArea ? { title: selArea.label, n: selArea.n, paid: selArea.paid, cities: selArea.cityList } : null;
+  const maxRows = mode === "states" ? data.states : data.areas;
+  return (
+    <div className="ad-gap">
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <div className="ad-seg" style={{ minWidth: 190 }} role="radiogroup" aria-label="Map detail">
+          {[["states", "States"], ["cities", "Cities"]].map(([k, l]) => <button key={k} role="radio" aria-checked={mode === k} className={mode === k ? "on" : ""} onClick={() => { setMode(k); setSel(null); }}>{l}</button>)}
+        </div>
+        <div className="ad-seg" style={{ minWidth: 190 }} role="radiogroup" aria-label="Which users">
+          {[["all", "All users"], ["paid", "Paid"]].map(([k, l]) => <button key={k} role="radio" aria-checked={who === k} className={who === k ? "on" : ""} onClick={() => { setWho(k); setSel(null); }}>{l}</button>)}
+        </div>
+        <select className="ad-field" style={{ width: "auto", minWidth: 150 }} aria-label="Source" value={source} onChange={e => { setSource(e.target.value); setSel(null); }}>
+          <option value="all">All sources</option>
+          {sources.map(s => <option key={s} value={s}>{s}</option>)}
+        </select>
+        {mode === "cities" && (
+          <select className="ad-field" style={{ width: "auto", minWidth: 150 }} aria-label="Zoom to a state" value={zoom} onChange={e => setZoom(e.target.value)}>
+            <option value="all">Whole U.S.</option>
+            {data.states.map(s => <option key={s.key} value={s.key}>{AD_STATE_NAMES[s.key] || s.key}</option>)}
+          </select>
+        )}
+      </div>
+      <div className="ad-map">
+        <div className="ad-gap" style={{ gap: 10 }}>
+          <div className="ad-card" style={{ background: "#fff" }}>
+            {shapes ? (
+              <svg viewBox={vb.join(" ")} style={{ width: "100%", height: "auto", display: "block" }} role="img" aria-label="Map of where users live. The list next to it has the same numbers.">
+                {shapes.map(s => {
+                  const n = s.abbr && stateMap[s.abbr] ? stateMap[s.abbr].n : 0, on = sel && sel.t === "state" && sel.k === s.abbr;
+                  return (
+                    <path key={s.name} d={s.d} fill={mode === "states" ? shade(n) : (n ? "#E4DCCB" : "#EFE8DA")} stroke={on ? "#C16140" : "#fff"} strokeWidth={(on ? 2.4 : 0.9) * f} strokeLinejoin="round" style={{ cursor: s.abbr ? "pointer" : "default" }}
+                      onClick={() => s.abbr && setSel({ t: "state", k: s.abbr })}>
+                      <title>{s.name}{n ? ": " + n + " user" + (n === 1 ? "" : "s") : ""}</title>
+                    </path>
+                  );
+                })}
+                {mode === "cities" && data.areas.slice().reverse().map(a => {
+                  const p = adProject(a.pt[1], a.pt[0], a.state), r = (8 + Math.sqrt(a.n) * 4) * Math.pow(f, 0.7), on = sel && sel.t === "area" && sel.k === a.key;
+                  return (
+                    <g key={a.key} style={{ cursor: "pointer" }} onClick={() => setSel({ t: "area", k: a.key })}>
+                      <circle cx={p[0]} cy={p[1]} r={r} fill="#234A3D" fillOpacity={0.72} stroke={on ? "#C16140" : "#fff"} strokeWidth={(on ? 3 : 1.5) * f} />
+                      <title>{a.label}: {a.n} user{a.n === 1 ? "" : "s"}</title>
+                    </g>
+                  );
+                })}
+                {mode === "cities" && selArea && (() => {
+                  const p = adProject(selArea.pt[1], selArea.pt[0], selArea.state);
+                  return <text x={p[0]} y={p[1] - (12 + Math.sqrt(selArea.n) * 4) * Math.pow(f, 0.7)} textAnchor="middle" fontSize={26 * f} fontWeight="700" fill="#234A3D" stroke="#fff" strokeWidth={5 * f} paintOrder="stroke" style={{ pointerEvents: "none" }}>{selArea.label}</text>;
+                })()}
+              </svg>
+            ) : failed ? (
+              <div className="ad-empty"><b>The map outlines didn't load</b>The list still works.<div style={{ marginTop: 10 }}><button className="ad-btn sm" onClick={() => setAttempt(n => n + 1)}>Try again</button></div></div>
+            ) : (
+              <div className="ad-empty" style={{ padding: "60px 16px" }}><div className="ad-spin" style={{ margin: "0 auto 10px" }} />Loading map…</div>
+            )}
+          </div>
+          {mode === "states" && shapes && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#6B635A" }} aria-hidden="true">
+              <span>1</span>{["#D3E2D6", "#A5C6B0", "#6C9F85", "#3E7360", "#234A3D"].map(c => <i key={c} style={{ width: 28, height: 10, background: c, borderRadius: 2, display: "inline-block" }} />)}<span>{maxState}</span><span style={{ marginLeft: 6 }}>users in a state</span>
+            </div>
+          )}
+          {mode === "cities" && <div className="ad-mute" style={{ whiteSpace: "normal" }}>Each bubble is a ZIP-code area (the first three digits), placed at its middle. Nothing on this page points to a street.</div>}
+          <div className="ad-card"><div className="ad-pad">
+            {info ? (
+              <>
+                <div style={{ fontFamily: "Georgia,serif", fontSize: 18, color: "#234A3D" }}>{info.title}</div>
+                <div style={{ fontSize: 13, marginTop: 2 }}>{info.n} user{info.n === 1 ? "" : "s"}, {info.paid} on a paid plan</div>
+                {info.cities.length > 0 && <div className="ad-mute" style={{ whiteSpace: "normal", marginTop: 4 }}>{info.cities.slice(0, 8).map(c => c.name + " " + c.n).join(", ")}{info.cities.length > 8 ? ", and " + (info.cities.length - 8) + " more" : ""}</div>}
+              </>
+            ) : <div className="ad-mute" style={{ whiteSpace: "normal" }}>{mode === "states" ? "Tap a state or a row in the list to see the cities in it." : "Tap a bubble or a row in the list to see who is in that area."}</div>}
+          </div></div>
+        </div>
+        <div className="ad-gap" style={{ gap: 10 }}>
+          <div className="ad-card">
+            <div className="ad-pad" style={{ paddingBottom: 6 }}><div className="ad-sec" style={{ margin: 0 }}>{mode === "states" ? "States" : "Areas"} ({maxRows.length})</div></div>
+            {maxRows.length === 0 && <div className="ad-empty"><b>No addresses yet</b>Users who add a home address appear here.</div>}
+            {maxRows.slice(0, 40).map(r => {
+              const on = sel && sel.k === r.key && sel.t === (mode === "states" ? "state" : "area");
+              return (
+                <button key={r.key} className={"ad-row" + (on ? " sel" : "")} onClick={() => { setSel({ t: mode === "states" ? "state" : "area", k: r.key }); }}>
+                  <div className="ad-grow"><div className="ad-name">{mode === "states" ? (AD_STATE_NAMES[r.key] || r.key) : r.label}</div><div className="ad-bar" style={{ marginTop: 5 }}><i style={{ width: (r.n / (maxRows[0] ? maxRows[0].n : 1) * 100) + "%" }} /></div></div>
+                  <div style={{ textAlign: "right" }}><b>{r.n}</b><div className="ad-mute">{r.paid} paid</div></div>
+                </button>
+              );
+            })}
+            {maxRows.length > 40 && <div className="ad-row"><div className="ad-grow ad-mute">{maxRows.length - 40} more not listed</div></div>}
+          </div>
+          <div className="ad-card"><div className="ad-pad">
+            <div className="ad-sec">Not on the map</div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>No address yet</span><b>{data.noAddr}</b></div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>Outside the U.S.</span><b>{data.outside}</b></div>
+            {mode === "cities" && <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}><span>State only, no ZIP</span><b>{data.noZip}</b></div>}
+          </div></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Page ─────────────────────────────────────────────────────────────────────
+function AdminPage() {
+  const [authed, setAuthed] = useState(null);
+  const [tab, setTab] = useState("today");
+  const [data, setData] = useState({ agents: [], users: [], feedback: [], redemptions: [], sends: [], alerts: [] });
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadErr, setLoadErr] = useState(null);
+  const [capped, setCapped] = useState(false);
+  const [acting, setActing] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const [search, setSearch] = useState("");
+  const [planFilter, setPlanFilter] = useState("all");
+  const [resolving, setResolving] = useState(null);
+  const timer = useRef(null);
+  const notify = (text, type) => { setToast({ text, type: type || "ok" }); clearTimeout(timer.current); timer.current = setTimeout(() => setToast(null), type === "error" ? 9000 : 4000); };
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [ag, pr, fb, rd, gs, al] = await Promise.all([
+        supabase.from("agent_applications").select("*").order("created_at", { ascending: false }),
+        supabase.from("profiles").select("user_id, name, plan, address, referred_by, admin_notes, created_at, gift_expires_at, plan_cancel_at, gift_agent_token").order("created_at", { ascending: false }).limit(1000),
+        supabase.from("feedback").select("*").order("created_at", { ascending: false }).limit(300),
+        supabase.from("gift_redemptions").select("agent_token, user_id, redeemed_at, client_email"),
+        supabase.from("gift_sends").select("agent_token, client_name, client_email, sent_at"),
+        supabase.from("system_alerts").select("*").eq("resolved", false).order("created_at", { ascending: false }),
+      ]);
+      const failed = [["agent applications", ag], ["users", pr], ["feedback", fb]].filter(x => x[1].error).map(x => x[0]);
+      setLoadErr(failed.length ? "Couldn't load " + failed.join(", ") + ". Refresh to try again." : null);
+      // profiles holds one row per home, so one person can appear more than once. Keep their earliest row and count the homes.
+      const rows = pr.data || [], byUser = new Map();
+      rows.forEach(r => {
+        const e = byUser.get(r.user_id);
+        if (!e) byUser.set(r.user_id, { ...r, homes: 1 });
+        else { e.homes++; if (new Date(r.created_at) < new Date(e.created_at)) byUser.set(r.user_id, { ...r, homes: e.homes }); }
+      });
+      const users = Array.from(byUser.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      setCapped(rows.length >= 1000);
+      setData({ agents: ag.data || [], users, feedback: fb.data || [], redemptions: rd.data || [], sends: gs.data || [], alerts: al.data || [] });
+      setLoaded(true);
+    } catch (e) {
+      setLoadErr("Couldn't load the admin data. Refresh to try again.");
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    sessionStorage.removeItem("sw_admin_view_app");
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user?.email === ADMIN_EMAIL) { setAuthed(true); loadAll(); } else setAuthed(false);
+    });
+  }, []);
+  useEffect(() => { window.scrollTo(0, 0); }, [tab, selectedId]);
+
+  const callFn = async (name, body) => {
+    const { data: { session: s } } = await supabase.auth.getSession();
+    return supabase.functions.invoke(name, { body, headers: { Authorization: "Bearer " + s?.access_token } });
+  };
+
+  const agentAction = async (action, agent) => {
+    if (action === "deactivate" && !window.confirm("Deactivate " + agent.name + "?")) return;
+    if (action === "delete" && !window.confirm("Permanently delete " + agent.name + "? This can't be undone.")) return;
+    setActing(agent.id);
+    const { data: out, error } = await callFn("admin-agent", { action, agent_id: agent.id });
+    if (error) { notify("Couldn't " + action + " " + agent.name + ": " + error.message, "error"); setActing(null); return; }
+    if (action === "approve") notify(out?.welcome_email_sent ? "Approved " + agent.name + ". Welcome email sent." : "Approved " + agent.name + ", but the welcome email failed. Check the function logs.", out?.welcome_email_sent ? "ok" : "error");
+    else if (action === "reject") notify(agent.name + " rejected");
+    else if (action === "deactivate") notify(agent.name + " deactivated");
+    else if (action === "reactivate") notify(agent.name + " reactivated");
+    else if (action === "delete") notify(agent.name + " deleted");
+    await loadAll();
+    setActing(null);
+  };
+
+  const saveProfile = async (userId, patch) => {
+    const { data: rows, error } = await supabase.from("profiles").update(patch).eq("user_id", userId).select("user_id");
+    if (error || !rows || !rows.length) { notify("Couldn't save" + (error ? ": " + error.message : "."), "error"); return false; }
+    setData(d => ({ ...d, users: d.users.map(u => u.user_id === userId ? { ...u, ...patch } : u) }));
+    notify("Saved");
+    return true;
+  };
+
+  const deleteUser = async userId => {
+    const { data: out, error } = await callFn("admin-delete-user", { targetUserId: userId });
+    if (error) { notify("Couldn't delete this user: " + error.message, "error"); return false; }
+    setData(d => ({ ...d, users: d.users.filter(u => u.user_id !== userId) }));
+    setSelectedId(null);
+    const warn = Array.isArray(out?.warnings) && out.warnings.length ? " " + out.warnings.join(" ") : "";
+    notify("User deleted." + warn, warn ? "error" : "ok");
+    return true;
+  };
+
+  const sqlHint = "Run the feedback SQL step first (steadwell-admin-feedback.sql).";
+  const markRead = async (id, read) => {
+    const read_at = read ? new Date().toISOString() : null;
+    const { data: rows, error } = await supabase.from("feedback").update({ read_at }).eq("id", id).select("id");
+    if (error || !rows || !rows.length) { notify("Couldn't update this item. " + sqlHint, "error"); return false; }
+    setData(d => ({ ...d, feedback: d.feedback.map(f => f.id === id ? { ...f, read_at } : f) }));
+    return true;
+  };
+  const markAllRead = async () => {
+    const ids = data.feedback.filter(f => f.type !== "agent_application" && !f.read_at).map(f => f.id);
+    if (!ids.length) return;
+    const read_at = new Date().toISOString();
+    const { data: rows, error } = await supabase.from("feedback").update({ read_at }).in("id", ids).select("id");
+    if (error || !rows || !rows.length) { notify("Couldn't update feedback. " + sqlHint, "error"); return; }
+    const done = new Set(rows.map(r => r.id));
+    setData(d => ({ ...d, feedback: d.feedback.map(f => done.has(f.id) ? { ...f, read_at } : f) }));
+    notify(rows.length + " item" + (rows.length === 1 ? "" : "s") + " marked read");
+  };
+  const deleteFeedback = async id => {
+    const { data: rows, error } = await supabase.from("feedback").delete().eq("id", id).select("id");
+    if (error || !rows || !rows.length) { notify("Couldn't delete this item. " + sqlHint, "error"); return false; }
+    setData(d => ({ ...d, feedback: d.feedback.filter(f => f.id !== id) }));
+    notify("Feedback deleted");
+    return true;
+  };
+  const resolveAlert = async id => {
+    setResolving(id);
+    const { error } = await supabase.from("system_alerts").update({ resolved: true, resolved_at: new Date().toISOString() }).eq("id", id);
+    if (error) notify("Couldn't resolve this alert.", "error"); else setData(d => ({ ...d, alerts: d.alerts.filter(a => a.id !== id) }));
+    setResolving(null);
+  };
+  const exportCsv = () => {
+    const esc = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const rows = [["Name", "Plan", "City", "State", "Address", "Source", "Joined", "Homes"].map(esc).join(",")];
+    data.users.forEach(u => { const p = adParseAddress(u.address); rows.push([u.name, adPlan(u), p.city, p.state, u.address, u.referred_by, u.created_at, u.homes].map(esc).join(",")); });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
+    a.download = "steadwell-users-" + new Date().toISOString().slice(0, 10) + ".csv";
+    a.click();
+  };
+
+  const openUser = id => { setSelectedId(id); setTab("users"); };
+  const filterSource = k => { setSearch(k); setPlanFilter("all"); setSelectedId(null); setTab("users"); };
+
+  if (authed === null) return <div className="ad" style={{ display: "flex", alignItems: "center", justifyContent: "center" }}><style>{AD_CSS}</style><div className="ad-spin" /></div>;
+  if (!authed) return (
+    <div className="ad" style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <style>{AD_CSS}</style>
+      <div className="ad-card" style={{ maxWidth: 360, textAlign: "center" }}><div className="ad-pad" style={{ padding: "32px 28px" }}>
+        <div style={{ fontFamily: "Georgia,serif", fontSize: 21, color: "#234A3D", marginBottom: 6 }}>Admin access only</div>
+        <div className="ad-mute" style={{ whiteSpace: "normal", marginBottom: 16 }}>Sign in with the Steadwell admin account to continue.</div>
+        <button className="ad-btn pri" style={{ width: "100%" }} onClick={() => { window.location.href = "/"; }}>Go to sign in</button>
+      </div></div>
+    </div>
+  );
+
+  const unreadCount = data.feedback.filter(f => f.type !== "agent_application" && !f.read_at).length;
+  const pendingCount = data.agents.filter(a => a.status === "pending").length;
+  const NAV = [
+    { id: "today", label: "Today", icon: "today", n: 0 },
+    { id: "users", label: "Users", icon: "users", n: 0 },
+    { id: "agents", label: "Agents", icon: "agents", n: pendingCount },
+    { id: "feedback", label: "Feedback", icon: "feedback", n: unreadCount },
+    { id: "growth", label: "Growth", icon: "growth", n: 0 },
+    { id: "map", label: "Map", icon: "map", n: 0 },
+  ];
+  const viewApp = () => { sessionStorage.setItem("sw_admin_view_app", "1"); window.location.href = "/"; };
+  const goTab = t => { setTab(t); if (t !== "users") setSelectedId(null); };
+  const logo = <svg viewBox="0 0 48 48" fill="none" width="26" height="26" aria-hidden="true"><path d="M15 33 L15 21 L24 13 L33 21 L33 33" stroke="#F4EDDF" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  const title = NAV.find(n => n.id === tab).label;
+
+  return (
+    <div className="ad">
+      <style>{AD_CSS}</style>
+      <header className="ad-top">
+        {logo}<span className="ttl">Steadwell Admin</span>
+        <button className="ad-ibtn" onClick={loadAll} aria-label="Refresh data" disabled={loading}><AdIcon n="refresh" size={18} /></button>
+        <button className="ad-ibtn" onClick={viewApp}>View app</button>
+      </header>
+      <aside className="ad-side">
+        <div className="brand">{logo}Steadwell Admin</div>
+        <nav aria-label="Admin sections">
+          {NAV.map(n => <button key={n.id} className={tab === n.id ? "on" : ""} onClick={() => goTab(n.id)} aria-current={tab === n.id ? "page" : undefined}><AdIcon n={n.icon} />{n.label}{n.n > 0 && <span className="ad-badge" aria-label={n.n + " waiting"}>{n.n}</span>}</button>)}
+        </nav>
+        <div className="foot">
+          <button className="ad-ibtn" onClick={loadAll} disabled={loading}><AdIcon n="refresh" size={16} />{loading ? "Refreshing…" : "Refresh"}</button>
+          <button className="ad-ibtn" onClick={viewApp}>View app<AdIcon n="ext" size={14} /></button>
+        </div>
+      </aside>
+      <div className="ad-body">
+        <main className="ad-main">
+          <h1 className="ad-h">{title}</h1>
+          {tab === "today" && <div className="ad-sub">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</div>}
+          {loadErr && <div className="ad-alert"><AdIcon n="alert" size={18} /><div style={{ flex: 1 }}>{loadErr}</div></div>}
+          {data.alerts.map(a => (
+            <div className="ad-alert" key={a.id}>
+              <AdIcon n="alert" size={18} />
+              <div style={{ flex: 1, minWidth: 0 }}><b>{a.source}</b><div style={{ overflowWrap: "anywhere" }}>{a.message}</div><div style={{ fontSize: 11, opacity: .75 }}>{adAgo(a.created_at)}</div></div>
+              <button className="ad-btn sm" onClick={() => resolveAlert(a.id)} disabled={resolving === a.id}>{resolving === a.id ? "…" : "Resolve"}</button>
+            </div>
+          ))}
+          {!loaded && !loadErr ? <div className="ad-empty" style={{ padding: 60 }}><div className="ad-spin" style={{ margin: "0 auto 10px" }} />Loading…</div> : (
+            <>
+              {tab === "today" && <AdToday users={data.users} agents={data.agents} feedback={data.feedback} redemptions={data.redemptions} sends={data.sends} onAgent={agentAction} acting={acting} goTab={goTab} openUser={openUser} />}
+              {tab === "users" && <AdUsers users={data.users} feedback={data.feedback} selectedId={selectedId} setSelectedId={setSelectedId} search={search} setSearch={setSearch} planFilter={planFilter} setPlanFilter={setPlanFilter} onSave={saveProfile} onDelete={deleteUser} onExport={exportCsv} goFeedback={() => goTab("feedback")} capped={capped} />}
+              {tab === "agents" && <AdAgents agents={data.agents} redemptions={data.redemptions} sends={data.sends} onAgent={agentAction} acting={acting} notify={notify} />}
+              {tab === "feedback" && <AdFeedback feedback={data.feedback} users={data.users} onRead={markRead} onReadAll={markAllRead} onDelete={deleteFeedback} openUser={openUser} />}
+              {tab === "growth" && <AdGrowth users={data.users} agents={data.agents} redemptions={data.redemptions} sends={data.sends} filterSource={filterSource} />}
+              {tab === "map" && <AdMap users={data.users} />}
+            </>
+          )}
+        </main>
+      </div>
+      <nav className="ad-bottom" aria-label="Admin sections">
+        {NAV.map(n => <button key={n.id} className={tab === n.id ? "on" : ""} onClick={() => goTab(n.id)} aria-current={tab === n.id ? "page" : undefined}><AdIcon n={n.icon} size={22} />{n.label}{n.n > 0 && <span className="ad-badge" aria-label={n.n + " waiting"}>{n.n}</span>}</button>)}
+      </nav>
+      {toast && <div className={"ad-toast" + (toast.type === "error" ? " error" : "")} role="status" onClick={() => setToast(null)}>{toast.text}</div>}
+    </div>
+  );
+}
+
 
 // ─── AGENT SETUP PAGE ─────────────────────────────────────────────────────────
 function AgentSetupPage() {
