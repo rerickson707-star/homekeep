@@ -28635,6 +28635,7 @@ export default function App() {
   const planData = usePlan(primaryProfile);
 
   // ── Handle return from the email-verification link (?verified=1 or ?verified=already)
+  const verifyReloading = useRef(false);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const verified = params.get("verified");
@@ -28642,12 +28643,26 @@ export default function App() {
     params.delete("verified");
     const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
     window.history.replaceState({}, "", clean);
+    // Leave a note for after the reload (below), because the reload would wipe any message shown now.
+    try { sessionStorage.setItem("sw_verified_notice", verified === "1" ? "1" : "already"); } catch { /* storage unavailable */ }
     if (verified === "1") {
       // Get a fresh token so app_metadata.email_verified (just updated server-side) is picked up, then reload
       // so any invitations waiting for this address are accepted with the verified token.
-      supabase.auth.refreshSession().then(() => { window.location.replace(clean); }, () => {});
+      verifyReloading.current = true;
+      supabase.auth.refreshSession().then(() => { window.location.replace(clean); }, () => { window.location.replace(clean); });
     }
   }, []);
+
+  // Tell the person their email is confirmed (the confirm link used to land on the homepage with no message).
+  useEffect(() => {
+    if (authLoading || verifyReloading.current) return;
+    let flag = "";
+    try { flag = sessionStorage.getItem("sw_verified_notice") || ""; if (flag) sessionStorage.removeItem("sw_verified_notice"); } catch { /* storage unavailable */ }
+    if (!flag) return;
+    if (flag === "already") toast("Your email is already confirmed.");
+    else if (session) toast("Email confirmed. Thanks!");
+    else toast("Email confirmed. Sign in to continue.", "success", { action: { label: "Sign in", onClick: () => openAuth("login") } });
+  }, [authLoading]);
 
   // Links from emails: ?open=insurance or ?open=checkin (the yearly home photos) once the home has loaded.
   const deepOpenDone = useRef(false);
