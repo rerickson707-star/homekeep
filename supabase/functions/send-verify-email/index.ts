@@ -67,6 +67,16 @@ Deno.serve(async (req) => {
       + "?uid=" + encodeURIComponent(record.id)
       + "&token=" + encodeURIComponent(token);
 
+    // The address is shown only on the button. The full link is kept in the plain-text part below, which is
+    // what mail apps use when they cannot show a button.
+    const verifyHref = verifyUrl.replace(/&/g, "&amp;");
+    const text =
+      "Welcome to Steadwell.\n\n" +
+      "Confirm your email so you don't miss maintenance reminders, warranty alerts, and recall notices:\n\n" +
+      verifyUrl + "\n\n" +
+      "Didn't sign up for Steadwell? You can safely ignore this email.\n\n" +
+      "Steadwell - https://www.trysteadwell.app\n";
+
     // Same visual system as the other branded Steadwell emails (send-gift-email,
     // the Supabase "Confirm signup" template): table-based layout, dark-green
     // header with the hosted app icon + wordmark, cream card, terracotta CTA
@@ -96,15 +106,11 @@ Deno.serve(async (req) => {
     <!-- Body -->
     <table cellpadding="0" cellspacing="0" border="0" style="width:100%;">
       <tr>
-        <td style="padding:36px 36px 8px;text-align:center;">
+        <td style="padding:36px 36px 40px;text-align:center;">
           <h1 style="font-family:Georgia,serif;font-size:22px;color:#2A2723;font-weight:400;margin:0 0 12px;">Confirm your email address</h1>
           <p style="font-size:14px;color:#7A7370;line-height:1.6;margin:0 0 28px;">Welcome to Steadwell. Confirm your email so you don't miss maintenance reminders, warranty alerts, and recall notices.</p>
 
-          <a href="${verifyUrl}" style="display:inline-block;background:#C16140;color:#fff;text-decoration:none;padding:13px 32px;border-radius:40px;font-size:15px;font-weight:700;">Confirm my email</a>
-
-          <p style="font-size:12px;color:#A8A09A;line-height:1.6;margin:24px 0 0;">Or copy and paste this link into your browser:<br>
-            <a href="${verifyUrl}" style="color:#C16140;word-break:break-all;">${verifyUrl}</a>
-          </p>
+          <a href="${verifyHref}" style="display:inline-block;background:#C16140;color:#fff;text-decoration:none;padding:13px 32px;border-radius:40px;font-size:15px;font-weight:700;">Confirm my email</a>
         </td>
       </tr>
     </table>
@@ -136,6 +142,7 @@ Deno.serve(async (req) => {
         to: [record.email],
         subject: "Confirm your email for Steadwell",
         html,
+        text,
       }),
     });
 
