@@ -2899,6 +2899,10 @@ img,.lp-root img{max-width:100%;height:auto}
 .onb-goal{display:flex;align-items:center;gap:.9rem;padding:.95rem 1.1rem;background:rgba(244,237,223,.06);border:1.5px solid rgba(244,237,223,.1);border-radius:14px;cursor:pointer;transition:all .18s;text-align:left;width:100%}
 .onb-goal:hover{background:rgba(244,237,223,.1);border-color:rgba(244,237,223,.2)}
 .onb-goal.sel{background:rgba(193,97,64,.18);border-color:#C16140}
+.onb-own{display:flex;gap:.6rem;margin:0 0 1rem}
+.onb-own button{flex:1;padding:.8rem 1rem;background:rgba(244,237,223,.06);border:1.5px solid rgba(244,237,223,.1);border-radius:14px;color:#F4EDDF;font-family:'Hanken Grotesk',sans-serif;font-size:.92rem;font-weight:600;cursor:pointer;transition:all .18s}
+.onb-own button:hover{background:rgba(244,237,223,.1);border-color:rgba(244,237,223,.2)}
+.onb-own button.sel{background:rgba(193,97,64,.18);border-color:#C16140}
 .onb-goal-ico{width:38px;height:38px;border-radius:10px;background:rgba(244,237,223,.1);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:1.05rem}
 .onb-goal.sel .onb-goal-ico{background:rgba(193,97,64,.3)}
 .onb-goal-text{flex:1;min-width:0}
@@ -6006,7 +6010,7 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
   const [address, setAddress]         = useState(() => loadOnbData().address || "");
   const [suggestions, setSuggestions] = useState([]);
   const [showSug, setShowSug]         = useState(false);
-  const [lookupState, setLookupState] = useState(() => loadOnbData().lookupState || "idle"); // idle | loading | found | notfound | error
+  const [lookupState, setLookupState] = useState(() => loadOnbData().lookupState || "idle"); // idle | loading | found | notfound | error | skipped (renter: no property lookup)
   const [propertyData, setPropertyData] = useState(() => loadOnbData().propertyData || null);
   const [suggesting, setSuggesting]   = useState(false);
   const [selectedAddress, setSelectedAddress] = useState(() => loadOnbData().selectedAddress || "");
@@ -6016,12 +6020,15 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
   const [goals, setGoals] = useState(() => loadOnbData().goals || []);
   const toggleGoal = (id) => setGoals(g => g.includes(id) ? g.filter(x=>x!==id) : [...g, id]);
   const [hearAbout, setHearAbout] = useState(() => loadOnbData().hearAbout ?? null);
+  // Step 2 — does the person own the place or rent it? Optional. Renters skip the property lookup and the home setup wizard.
+  const [occupancy, setOccupancy] = useState(() => { const o = loadOnbData().occupancy; return o === "owner" || o === "renter" ? o : null; });
 
   // Keep the persisted copy in sync as each answer changes.
   useEffect(() => { saveOnbData({first, last}); }, [first, last]);
   useEffect(() => { saveOnbData({address, selectedAddress, lookupState, propertyData}); }, [address, selectedAddress, lookupState, propertyData]);
   useEffect(() => { saveOnbData({goals}); }, [goals]);
   useEffect(() => { saveOnbData({hearAbout}); }, [hearAbout]);
+  useEffect(() => { saveOnbData({occupancy}); }, [occupancy]);
 
   // Step 5 — Plan choice. Declared here (not inside the step-5 render block) because
   // consts declared after an earlier conditional return trigger TDZ collisions once
@@ -6119,6 +6126,8 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
 
   // All function declarations before any conditional return (TDZ safety in minified output)
   const runAddressLookup = async (addr) => {
+    // A renter's address is for local reminders only. A lookup would return the building's value, tax and sale history, which is not theirs.
+    if (occupancy === "renter") { setLookupState("skipped"); return; }
     setLookupState("loading");
     try {
       const result = await lookupProperty(addr);
@@ -6150,7 +6159,14 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
   // lookup had run at all, so they'd move on with a bare typed string and
   // none of the auto-filled property data. Run the lookup against what
   // they typed before advancing, same as picking a suggestion would.
+  const chooseOccupancy = (v) => {
+    setOccupancy(v);
+    // Back to owner after a renter skip: let the normal lookup run on Continue.
+    if (v === "owner" && lookupState === "skipped") setLookupState("idle");
+  };
+
   const continueFromAddress = () => {
+    if (occupancy === "renter") { setStep(3); return; }
     if (lookupState === "idle" && address.trim()) {
       runAddressLookup(address.trim());
       return;
@@ -6167,21 +6183,25 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
     setSaving(true);
     const uid = session.user.id;
     try {
+      const renter = occupancy === "renter";
+      const pd = renter ? null : propertyData;   // a renter keeps only the address they typed
       const payload = {
         user_id: uid, name: first.trim(), goal: goals.length ? goals.join(",") : null, onboarding_complete: true,
         referred_by: (() => { const m = document.cookie.match(/(^| )rw_via=([^;]+)/); return m ? decodeURIComponent(m[2]) : (hearAbout || null); })(),
-        address: propertyData?.address || address || "",
-        type: propertyData?.type || "", year: propertyData?.year || "",
-        sqft: propertyData?.sqft || "", bedrooms: propertyData?.bedrooms || "",
-        bathrooms: propertyData?.bathrooms || "", lot_size: propertyData?.lot_size || "",
-        last_sale_price: propertyData?.last_sale_price || "",
-        last_sale_date: propertyData?.last_sale_date || "",
-        zestimate: propertyData?.zestimate || "", rent_zestimate: propertyData?.rent_zestimate || "",
-        hoa_fee: propertyData?.hoa_fee || "", photo_url: propertyData?.photo_url || "",
-        tax_history: propertyData?.tax_history ? JSON.stringify(propertyData.tax_history) : "",
-        price_history: propertyData?.price_history ? JSON.stringify(propertyData.price_history) : "",
-        schools: propertyData?.schools ? JSON.stringify(propertyData.schools) : "",
+        address: pd?.address || address || "",
+        type: pd?.type || "", year: pd?.year || "",
+        sqft: pd?.sqft || "", bedrooms: pd?.bedrooms || "",
+        bathrooms: pd?.bathrooms || "", lot_size: pd?.lot_size || "",
+        last_sale_price: pd?.last_sale_price || "",
+        last_sale_date: pd?.last_sale_date || "",
+        zestimate: pd?.zestimate || "", rent_zestimate: pd?.rent_zestimate || "",
+        hoa_fee: pd?.hoa_fee || "", photo_url: pd?.photo_url || "",
+        tax_history: pd?.tax_history ? JSON.stringify(pd.tax_history) : "",
+        price_history: pd?.price_history ? JSON.stringify(pd.price_history) : "",
+        schools: pd?.schools ? JSON.stringify(pd.schools) : "",
       };
+      // Renters skip the home setup wizard (roof, foundation, pool and so on), so setup counts as done.
+      if (renter) payload.home_setup_complete = true;
       const { data: existing } = await supabase.from("profiles").select("id").eq("user_id", uid).limit(1);
       let saveErr = null;
       if (existing?.length > 0) { ({ error: saveErr } = await supabase.from("profiles").update(payload).eq("user_id", uid)); }
@@ -6190,8 +6210,14 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
         console.error("[onboarding] profile save failed", saveErr);
         // One retry with only the essentials so a bad optional column can't drop the name.
         const core = { user_id: uid, name: payload.name, goal: payload.goal, onboarding_complete: true, address: payload.address };
+        if (renter) core.home_setup_complete = true;
         if (existing?.length > 0) await supabase.from("profiles").update(core).eq("user_id", uid);
         else await supabase.from("profiles").insert([core]);
+      }
+      // Saved on its own so a database without the column yet can never cost the rest of the profile.
+      if (occupancy) {
+        const { error: occErr } = await supabase.from("profiles").update({ occupancy }).eq("user_id", uid);
+        if (occErr) console.warn("[onboarding] occupancy not saved", occErr.message);
       }
       // Keep the person's own name on the auth user too, separate from the home nickname.
       if (name) { try { await supabase.auth.updateUser({ data: personNameData(first, last) }); } catch {} }
@@ -6224,7 +6250,7 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
         document.cookie = "sw_agent=;max-age=0;path=/";
       }
 
-      await onComplete({ launchSetup: !skipSetup });
+      await onComplete({ launchSetup: !skipSetup && !renter });
 
       fetch("https://hjkyameroqufaojuerns.supabase.co/functions/v1/welcome-email", {
         method:"POST",
@@ -6472,10 +6498,17 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
       <Wordmark/>
       <div className="onb-inner">
         <div className="onb-step">Step 2 of {TOTAL}</div>
-        <div className="onb-q">Where's your home?</div>
-        <div className="onb-hint">We'll look up your home's details automatically — year built, square footage, and more.</div>
+        <div className="onb-q">{occupancy === "renter" ? "Where do you live?" : "Where's your home?"}</div>
+        <div className="onb-hint">{occupancy === "renter"
+          ? "Your address is used for local reminders, like weather and seasonal tasks. Add your unit number, or just your ZIP code, or skip it."
+          : "We'll look up your home's details automatically — year built, square footage, and more."}</div>
 
-        {(lookupState === "found" || lookupState === "notfound" || lookupState === "error") ? (
+        <div className="onb-own" role="group" aria-label="Do you own or rent?">
+          <button type="button" className={occupancy === "owner" ? "sel" : ""} aria-pressed={occupancy === "owner"} onClick={() => chooseOccupancy("owner")}>I own it</button>
+          <button type="button" className={occupancy === "renter" ? "sel" : ""} aria-pressed={occupancy === "renter"} onClick={() => chooseOccupancy("renter")}>I rent it</button>
+        </div>
+
+        {(lookupState === "found" || lookupState === "notfound" || lookupState === "error" || lookupState === "skipped") ? (
           <div className="onb-addr-pill">
             <span>{selectedAddress || address}</span>
             <button onClick={resetAddress}>Change</button>
@@ -6486,7 +6519,7 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
               className="onb-input" autoFocus value={address}
               onChange={e => handleAddressInput(e.target.value)}
               onFocus={() => suggestions.length > 0 && setShowSug(true)}
-              placeholder="123 Maple St, Tampa, FL"
+              placeholder={occupancy === "renter" ? "Street and unit, or just your ZIP code" : "123 Maple St, Tampa, FL"}
               autoComplete="off"
               style={{paddingRight: suggesting ? "2.5rem" : undefined}}
             />
@@ -6523,7 +6556,7 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
           </div>
         )}
 
-        {lookupState === "found" && propertyData && (
+        {lookupState === "found" && propertyData && occupancy !== "renter" && (
           <div className="onb-found">
             <div className="onb-found-ok">Home found</div>
             <div className="onb-found-chips">
@@ -6541,13 +6574,13 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
           </div>
         )}
 
-        {lookupState === "notfound" && addressRegion(selectedAddress || address) !== "ca" && (
+        {lookupState === "notfound" && occupancy !== "renter" && addressRegion(selectedAddress || address) !== "ca" && (
           <div className="onb-notfound">
             We couldn't find property data for this address, no problem. You can add details manually later. {ADDR_REGION_SHORT}
           </div>
         )}
 
-        {lookupState === "error" && (
+        {lookupState === "error" && occupancy !== "renter" && (
           <div className="onb-notfound">
             Something went wrong looking up this address.{" "}
             <button
@@ -6562,10 +6595,10 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
 
         <button
           className="onb-btn"
-          disabled={!address.trim() || lookupState === "loading" || saving}
+          disabled={(!address.trim() && occupancy !== "renter") || (lookupState === "loading" && occupancy !== "renter") || saving}
           onClick={continueFromAddress}
         >
-          {lookupState === "found" ? "That's my home →" : "Continue →"}
+          {occupancy === "renter" ? (address.trim() ? "Continue →" : "Continue without an address →") : (lookupState === "found" ? "That's my home →" : "Continue →")}
         </button>
         <button className="onb-back" onClick={() => setStep(1)}>← Back</button>
       </div>
@@ -9575,6 +9608,52 @@ function BarcodeScanButton({ onResult }) {
 }
 
 // ─── WARRANTY-ONLY FORM ──────────────────────────────────────────────────────
+// Warranty length buttons: tap 1 year and the end date is worked out from the purchase date (today if none is set).
+function wlAddMonths(iso, months) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  if (!m) return "";
+  const first = new Date(Date.UTC(+m[1], +m[2] - 1 + months, 1));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(+m[3], last));
+  return first.toISOString().slice(0, 10);
+}
+function wlAddDays(iso, days) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  if (!m) return "";
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + days)).toISOString().slice(0, 10);
+}
+const WL_OPTIONS = [
+  { key: "90d", label: "90 days", calc: iso => wlAddDays(iso, 90) },
+  { key: "1y",  label: "1 year",  calc: iso => wlAddMonths(iso, 12) },
+  { key: "2y",  label: "2 years", calc: iso => wlAddMonths(iso, 24) },
+  { key: "3y",  label: "3 years", calc: iso => wlAddMonths(iso, 36) },
+  { key: "5y",  label: "5 years", calc: iso => wlAddMonths(iso, 60) },
+];
+function WarrantyLengthChips({ data, onChange }) {
+  const base = data.purchase_date || localISO();
+  return (
+    <div className="field s2">
+      <label id="wl-label">Warranty length</label>
+      <div role="group" aria-labelledby="wl-label" style={{display:"flex",flexWrap:"wrap",gap:".4rem"}}>
+        {WL_OPTIONS.map(o => {
+          const end = o.calc(base);
+          const on = !!data.expiry_date && data.expiry_date === end;
+          return (
+            <button key={o.key} type="button" aria-pressed={on}
+              onClick={() => onChange({ ...data, purchase_date: data.purchase_date || base, expiry_date: end })}
+              style={{border:"1.5px solid " + (on ? "#234A3D" : "var(--stone)"), background: on ? "#234A3D" : "var(--white)", color: on ? "#fff" : "#4A443D", borderRadius:999, padding:".45rem .9rem", fontWeight:600, fontSize:".82rem", cursor:"pointer", fontFamily:"inherit"}}>
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+      <div style={{fontSize:".74rem",color:"#8A8178",marginTop:".35rem"}}>
+        {data.expiry_date ? "Warranty ends " + sfDate(data.expiry_date) + ". Change the date above if your warranty differs." : "Counted from the purchase date. Or type the end date above."}
+      </div>
+    </div>
+  );
+}
+
 // Lightweight warranty tracker — saves to warranties table with warranty_only=true
 // Can be "upgraded" to a full asset record later by editing and removing the flag.
 function WarrantyOnlyForm({ data, onChange, userId, planData, onUpgrade, assets=[] }) {
@@ -9583,8 +9662,10 @@ function WarrantyOnlyForm({ data, onChange, userId, planData, onUpgrade, assets=
     <div>
       {/* Receipt / warranty card scan */}
       <AIScanButton
-        onScanComplete={fields => {
+        onScanComplete={(fields, savedDoc) => {
           const mapped = {};
+          // The scanned original is already filed in Documents; remember it so linking to an asset can attach it.
+          if (savedDoc?.id)           mapped._scan_doc_id  = savedDoc.id;
           if (fields.item)            mapped.item          = fields.item;
           if (fields.brand)           mapped.brand         = fields.brand;
           if (fields.model)           mapped.model         = fields.model;
@@ -9683,6 +9764,7 @@ function WarrantyOnlyForm({ data, onChange, userId, planData, onUpgrade, assets=
           <label>Warranty expires *</label>
           <input type="date" min={data.purchase_date||undefined} value={data.expiry_date||""} onChange={e=>f("expiry_date",e.target.value)}/>
         </div>
+        <WarrantyLengthChips data={data} onChange={onChange}/>
         <div className="field s2">
           <label>Notes</label>
           <textarea value={data.notes||""} onChange={e=>f("notes",e.target.value)} placeholder="Warranty terms, claim process, extended warranty info…"/>
@@ -10754,6 +10836,7 @@ function AssetForm({ data, onChange, userId, planData, onUpgrade, contractors=[]
       <div className="field"><label>Replacement Cost ($)</label><input type="number" value={data.replacement_cost||""} onChange={e=>f("replacement_cost",e.target.value)} placeholder="Est. today's cost" /></div>
       <div className="field"><label>Expected Lifespan (yrs)</label><input type="number" value={data.lifespan_years||""} onChange={e=>f("lifespan_years",e.target.value)} placeholder="e.g. 20" /></div>
       <div className="field"><label>Warranty Expiry</label><input type="date" min={data.purchase_date||undefined} value={data.expiry_date||""} onChange={e=>f("expiry_date",e.target.value)} /></div>
+      <WarrantyLengthChips data={data} onChange={u=>{ onChange(u); if (draftKey) { try { localStorage.setItem(draftKey, JSON.stringify(u)); } catch {} } }}/>
       {data.expiry_date && data.expiry_date < localISO() && (
         <div className="field s2">
           <label style={{display:"flex",alignItems:"flex-start",gap:".6rem",cursor:"pointer",fontWeight:500,textTransform:"none",letterSpacing:0}}>
@@ -16779,6 +16862,57 @@ function buildAttrRows(asset, d) {
   return rows;
 }
 
+// Receipts and warranty cards filed against one asset (home_documents.asset_id). Lists them and lets the person add one
+// without leaving the asset page. The same rows show in the Documents tab with the asset's name on them.
+function AssetDocsCard({ asset, userId, planData, onUpgrade, toast, version = 0 }) {
+  const [docs, setDocs] = useState([]);
+  const [adding, setAdding] = useState(false);
+  const [bump, setBump] = useState(0);
+  useEffect(() => {
+    let off = false;
+    fetchHomeDocs(userId, "id, name, file_url, file_type, created_at", q => q.eq("asset_id", asset.id).order("created_at", { ascending: false }))
+      .then(r => { if (!off && !r.error) setDocs(r.data || []); })
+      .catch(() => { /* the card just stays empty */ });
+    return () => { off = true; };
+  }, [asset.id, userId, version, bump]);
+  const attach = async (url) => {
+    if (!url) return;
+    const isPdf = /\.pdf(\?|$)/i.test(url);
+    const { error } = await insertHomeDocument({
+      user_id: userId, name: asset.item + " receipt", category: "other",
+      description: "Receipt or warranty card added from the asset page",
+      asset_id: asset.id, file_url: url, file_type: isPdf ? "application/pdf" : "image/jpeg",
+    });
+    if (error) { toast("Couldn't save the receipt. Try again.", "error"); return; }
+    setAdding(false); setBump(b => b + 1);
+    toast("Receipt added to " + asset.item + " ✓");
+  };
+  return (
+    <div className="ad-card">
+      <div className="ad-card-h">
+        <span className="ad-card-t">Receipts and documents</span>
+        <button className="asm-link" onClick={() => setAdding(a => !a)}>{adding ? "Cancel" : "Add"}</button>
+      </div>
+      {adding && (
+        <div style={{padding:"0 1rem 1rem"}}>
+          <ExpenseFileUpload userId={userId} currentUrl="" onUploaded={attach} label="Receipt or warranty card" planData={planData} onUpgrade={onUpgrade} />
+        </div>
+      )}
+      {docs.map(d => (
+        <button key={d.id} type="button" className="ad-row" onClick={() => openStoredFile(d.file_url)} style={{width:"100%",textAlign:"left",background:"none",border:"none",cursor:"pointer",fontFamily:"inherit"}}>
+          <span className="ad-row-main">
+            <span className="ad-row-t">{d.name || "Document"}</span>
+            <span className="ad-row-s">{d.created_at ? "Added " + fmtD(String(d.created_at).slice(0, 10)) : ""}</span>
+          </span>
+        </button>
+      ))}
+      {!docs.length && !adding && (
+        <div style={{padding:"0 1rem 1rem",fontSize:".85rem",color:"#8A8178",lineHeight:1.5}}>No receipts yet. Keep the receipt or warranty card here so it is on hand when you need to make a claim.</div>
+      )}
+    </div>
+  );
+}
+
 function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, propertyId, profile, serviceLogs, setServiceLogs, tasks, setTasks, planData, onUpgrade, onNavigate, contractors=[], people=[], pendingEditId=null, onClearPendingEdit, pendingWarrantyTracker=false, onClearPendingWarranty, pendingSelectedAsset=null, onClearPendingSelected, showWarrantyModule=false, setShowWarrantyModule, pendingNewAsset=null, onClearPendingNewAsset, resetSignal=0, assessments=[], onAssessed }) {
   const { locs: assetLocs, loaded: assetLocsLoaded } = useLocations(propertyId);
   // Recall-aware health: Dashboard already runs this same hook (it shares
@@ -16898,6 +17032,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
   // Warranty-only modal state
   const [warrantyModal, setWarrantyModal] = useState(false);
+  const [docsVersion, setDocsVersion] = useState(0); // bumps when a receipt is attached, so an open asset page reloads its list
   const [warrantyData, setWarrantyData] = useState({});
   const [warrantyEditId, setWarrantyEditId] = useState(null);
 
@@ -16932,6 +17067,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
     // Remove internal helper fields before saving
     delete payload._asset;
+    delete payload._scan_doc_id;
 
     let savedId = warrantyEditId;
     // Resolve once up front — used both to skip the duplicate insert below
@@ -16966,34 +17102,74 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       } else { toast("Error saving","error"); return; }
     }
 
-    // ── Direction 2: backfill linked asset with any new info ──────────────
+    // ── Direction 2: fold the warranty into the linked asset ──────────────
+    // The form was pre-filled from the asset, so what is in it is what the person wants the asset to say.
     if (linkedAsset) {
       const updates = {};
-      // Only write fields the asset is missing and the warranty has
+      // Fields the asset is missing
       if (!linkedAsset.serial_number && warrantyData.serial_number) updates.serial_number = warrantyData.serial_number;
       if (!linkedAsset.brand         && warrantyData.brand)         updates.brand         = warrantyData.brand;
       if (!linkedAsset.model         && warrantyData.model)         updates.model         = warrantyData.model;
       if (!linkedAsset.cost          && warrantyData.cost)          updates.cost          = warrantyData.cost;
-      if (!linkedAsset.expiry_date   && warrantyData.expiry_date)   updates.expiry_date   = warrantyData.expiry_date;
-      if (!linkedAsset.purchase_date && warrantyData.purchase_date) updates.purchase_date = warrantyData.purchase_date;
+      // The form starts with today's date, so today is not taken as the purchase date of an asset that may be years old.
+      if (!linkedAsset.purchase_date && warrantyData.purchase_date && warrantyData.purchase_date !== localISO()) updates.purchase_date = warrantyData.purchase_date;
+      if (!linkedAsset.vendor        && warrantyData.vendor)        updates.vendor        = warrantyData.vendor;
+      // The warranty end date is the point of this form, so it replaces an older or different one.
+      if (warrantyData.expiry_date && warrantyData.expiry_date !== linkedAsset.expiry_date) updates.expiry_date = warrantyData.expiry_date;
+      // Warranty terms are added to the asset's notes, once.
+      const wNotes = (warrantyData.notes || "").trim();
+      if (wNotes && !String(linkedAsset.notes || "").includes(wNotes)) {
+        updates.notes = [String(linkedAsset.notes || "").trim(), "Warranty: " + wNotes].filter(Boolean).join("\n\n");
+      }
+      const FIELD_WORDS = { expiry_date: "warranty end date", purchase_date: "purchase date", vendor: "store", serial_number: "serial number", brand: "brand", model: "model", cost: "price", notes: "notes" };
+      const added = Object.keys(updates).map(k => FIELD_WORDS[k]).filter(Boolean);
 
+      let assetSaved = true;
       if (Object.keys(updates).length > 0) {
         const { error: assetErr } = await supabase.from("warranties")
           .update(updates)
           .eq("id", linkedAsset.id);
         if (!assetErr) {
           setAssets(assets.map(a => a.id === linkedAsset.id ? {...a, ...updates} : a));
-          toast(`Warranty saved & ${Object.keys(updates).length} field${Object.keys(updates).length>1?"s":""} added to ${linkedAsset.item} ✓`);
+        } else {
+          assetSaved = false;
+          toast("Couldn't update " + linkedAsset.item + ". Try again.", "error");
         }
-      } else if (!warrantyEditId) {
-        // New entry linked straight to an asset that already had every field
-        // filled in -- nothing to backfill, but still confirm the link so
-        // the save doesn't look like it silently did nothing.
-        toast(`Linked to ${linkedAsset.item} ✓`);
-      } else {
-        // Editing an existing linked warranty with nothing new to backfill —
-        // the update toast above was suppressed, so confirm here instead.
-        toast("Warranty updated ✓");
+      }
+      if (!assetSaved) return;   // keep the form open so nothing typed is lost
+
+      // The receipt: a photo or PDF uploaded in this form, or the original kept by a scan, is filed in Documents against the asset.
+      let receiptAttached = false;
+      if (assetSaved) {
+        try {
+          if (warrantyData._scan_doc_id) {
+            const { error: dErr } = await supabase.from("home_documents")
+              .update({ asset_id: linkedAsset.id, name: linkedAsset.item + " receipt" })
+              .eq("id", warrantyData._scan_doc_id);
+            if (!dErr) receiptAttached = true;
+          }
+          if (!warrantyEditId && warrantyData.asset_photo_url) {
+            const isPdf = /\.pdf(\?|$)/i.test(warrantyData.asset_photo_url);
+            const { error: dErr } = await insertHomeDocument({
+              user_id:     userId,
+              name:        linkedAsset.item + " receipt",
+              category:    "other",
+              description: "Receipt or warranty card added with the warranty",
+              asset_id:    linkedAsset.id,
+              file_url:    warrantyData.asset_photo_url,
+              file_type:   isPdf ? "application/pdf" : "image/jpeg",
+            });
+            if (!dErr) receiptAttached = true;
+          }
+        } catch { /* the asset is already updated; the receipt can be added from the asset page */ }
+        if (receiptAttached) { added.push("receipt"); setDocsVersion(v => v + 1); }
+      }
+
+      if (added.length) toast("Warranty added to " + linkedAsset.item + ": " + added.join(", ") + " ✓");
+      else if (!warrantyEditId) toast("Linked to " + linkedAsset.item + " ✓");
+      else toast("Warranty updated ✓");
+      if (!receiptAttached && (warrantyData._scan_doc_id || (!warrantyEditId && warrantyData.asset_photo_url))) {
+        toast("The receipt wasn't filed. Add it from " + linkedAsset.item + "'s page.", "error");
       }
     }
 
@@ -17924,6 +18100,10 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
                       </div>
                     )}
                   </div>
+                )}
+
+                {!asset.retired_at && !asset.warranty_only && (
+                  <AssetDocsCard asset={asset} userId={userId} planData={planData} onUpgrade={onUpgrade} toast={toast} version={docsVersion} />
                 )}
 
                 {noteText && (
@@ -29161,7 +29341,7 @@ export default function App() {
           ) : (
             <>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
-              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
               <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
@@ -29851,6 +30031,7 @@ function AdUserDetail({ u, feedback, onSave, onDelete, onBack, goFeedback, info,
             <div className="ad-sec" style={{ marginTop: 18 }}>About the home</div>
             {(u.homeList || []).map((h, i) => <AdKV key={h.id || i} k={u.homeList.length > 1 ? "Home " + (i + 1) : "Address"} v={h.address || "No address yet"} />)}
             <AdKV k="Home" v={homeBits} />
+            {u.occupancy ? <AdKV k="Lives there" v={u.occupancy === "renter" ? "Renter" : "Owner"} /> : null}
             <AdKV k="Goals" v={adGoals(u.goal)} />
             {u.onboarding_complete !== undefined && u.onboarding_complete !== null && <AdKV k="Finished setup" v={u.onboarding_complete ? "Yes" : "No"} />}
           </>
@@ -30328,7 +30509,7 @@ function AdMap({ users }) {
 // Newer profile columns may not exist on an older database, so fall back to the short list rather than showing no users.
 async function adLoadProfiles() {
   const base = "user_id, name, plan, address, referred_by, admin_notes, created_at, gift_expires_at, plan_cancel_at, gift_agent_token";
-  const full = await supabase.from("profiles").select("id, " + base + ", type, year, sqft, bedrooms, bathrooms, goal, onboarding_complete, deletion_requested_at").order("created_at", { ascending: false }).limit(1000);
+  const full = await supabase.from("profiles").select("id, " + base + ", type, year, sqft, bedrooms, bathrooms, goal, onboarding_complete, deletion_requested_at, occupancy").order("created_at", { ascending: false }).limit(1000);
   if (!full.error) return full;
   return supabase.from("profiles").select("id, " + base).order("created_at", { ascending: false }).limit(1000);
 }
@@ -36061,11 +36242,12 @@ function SharedHouseholdAccessPage() {
 }
 
 const WARRANTY_FAQ = [
-  ["How do I keep track of my warranties?","Add each item with its purchase date and warranty length, and attach the receipt. Steadwell works out the expiry date, shows the item as covered, expiring or expired, and emails you 30 and 7 days before it ends. Everything stays with the item, so the receipt and service history are there when you need them."],
+  ["How do I keep track of my warranties?","Add each item with its purchase date, tap the warranty length (or type the end date), and attach a photo of the receipt. Steadwell shows the item as covered, expiring or expired, and emails you 30 and 7 days before it ends. Everything stays with the item, so the receipt and service history are there when you need them."],
   ["How can I tell if my warranty is still valid?","Check the purchase date and the length of coverage, then count forward. In Steadwell, each item shows covered, expiring soon or expired, with the days left. The dates are only as good as the information you enter, so confirm coverage with the manufacturer or retailer before you file a claim."],
   ["What documents do I need to make a warranty claim?","It varies by manufacturer, but you will usually be asked for proof of purchase, the model and serial number, and sometimes records showing the item was maintained. Steadwell keeps the receipt, serial number and service history together with each item."],
             ["Is warranty tracking free?","Yes — unlimited warranties on the Free plan, no credit card required to start."],
-            ["How do I add a warranty?","Scan a receipt or appliance nameplate with AI (Plus and Pro), or enter the details yourself on any plan."],
+            ["How do I add a warranty?","Type the item name and tap the warranty length (1, 2, 3 or 5 years) on any plan. Plus and Pro members can also scan a receipt or appliance nameplate with AI."],
+            ["Can I attach the receipt?","Yes. The Free plan keeps up to 5 uploaded files in total (receipt photos, item photos and documents). Plus and Pro have no limit on the number of files; storage limits apply."],
             ["What alerts do I get?","An email 30 days before expiry and another at 7 days, plus a separate alert if the item is subject to a safety recall."],
             ["Is this an appraisal or guarantee of coverage?","No — Steadwell tracks the dates and documents you give it. Always confirm coverage details directly with the manufacturer or retailer."],
 ];
@@ -36076,6 +36258,7 @@ const WARRANTY_FAQ = [
 // Pricing here reads from the same figures as PricingSection/TermsPage so it can't
 // drift out of sync with the rest of the product again.
 function WarrantyTrackerPage() {
+  useEffect(() => { saveWarrantyIntent(); }, []);
   const seoPath = "/warranty-tracker";
   const seoDesc = "Track warranties for every appliance and device you own, get reminded before they expire, and check for federal recalls automatically. Free forever.";
   useSEO({
@@ -36102,9 +36285,9 @@ function WarrantyTrackerPage() {
           <div style={{maxWidth:620}}>
             <div style={{display:"inline-block",background:"rgba(255,255,255,.08)",border:"1px solid rgba(255,255,255,.14)",borderRadius:20,padding:"5px 16px",fontSize:".72rem",fontWeight:700,letterSpacing:".08em",textTransform:"uppercase",color:"#D2876A",marginBottom:20}}>Free forever · No credit card</div>
             <h1 style={{fontFamily:"'Fraunces',serif",fontWeight:500,fontSize:"clamp(2.1rem,4.6vw,3.1rem)",color:"#F4EDDF",lineHeight:1.1,letterSpacing:"-.02em",margin:"0 0 18px"}}>The warranty tracker that actually <em style={{fontStyle:"italic",color:"#D2876A"}}>does</em> something useful.</h1>
-            <p style={{fontSize:"1.05rem",color:"rgba(244,237,223,.72)",lineHeight:1.6,margin:"0 0 28px"}}>Track warranties for every appliance, device, and asset you own. Get reminded before they expire. Check for safety recalls. Log service history. Free, and more complete than the apps that charge for it.</p>
+            <p style={{fontSize:"1.05rem",color:"rgba(244,237,223,.72)",lineHeight:1.6,margin:"0 0 28px"}}>Track warranties for every appliance, device, and asset you own. Get emailed before they expire. Check for safety recalls. Log service history. Free to start.</p>
             <div style={{display:"flex",gap:14,flexWrap:"wrap",alignItems:"center"}}>
-              <a href="/" style={{display:"inline-block",background:"#C16140",color:"#fff",textDecoration:"none",padding:".9rem 1.8rem",borderRadius:12,fontWeight:700,fontSize:".95rem"}}>Start tracking free →</a>
+              <a href="/?action=signup" style={{display:"inline-block",background:"#C16140",color:"#fff",textDecoration:"none",padding:".9rem 1.8rem",borderRadius:12,fontWeight:700,fontSize:".95rem"}}>Start tracking free →</a>
               <a href="#how-it-works" style={{display:"inline-flex",alignItems:"center",color:"rgba(244,237,223,.78)",textDecoration:"none",fontWeight:600,fontSize:".92rem"}}>See how it works</a>
             </div>
           </div>
@@ -36116,7 +36299,7 @@ function WarrantyTrackerPage() {
         <LPSection narrow>
           <div style={{textAlign:"center"}}>
             <h2 style={{fontFamily:"'Fraunces',serif",fontWeight:500,fontSize:"clamp(1.6rem,3.4vw,2.1rem)",color:"#234A3D",letterSpacing:"-.02em",marginBottom:14}}>You spent $1,200 on that refrigerator.<br/>The warranty is worth every penny, until you forget it exists.</h2>
-            <p style={{fontSize:"1rem",color:"#7A7370",lineHeight:1.7,maxWidth:640,margin:"0 auto 22px"}}>Warranty claims don't usually get denied because the product failed. They get denied because nobody can produce the receipt, the install date, or a maintenance record when the manufacturer asks for one. Steadwell keeps everything about each item in one place, from where you bought it and when to what has been serviced, so you have what you need when it's time to file a claim.</p>
+            <p style={{fontSize:"1rem",color:"#7A7370",lineHeight:1.7,maxWidth:640,margin:"0 auto 22px"}}>A warranty claim goes more smoothly when you can show the receipt, the purchase date and the model and serial number. Steadwell keeps those in one place for each item, along with its service history, so they are there when you need to file a claim.</p>
           </div>
           <div style={{borderLeft:"3px solid #C16140",paddingLeft:20,textAlign:"left"}}>
             <div style={{fontSize:".75rem",fontWeight:700,color:"#C16140",marginBottom:6}}>The short answer</div>
@@ -36137,7 +36320,7 @@ function WarrantyTrackerPage() {
             </LPFeatureRow>
             <LPFeatureRow visual={<RecallMock/>} title={<>Know about recalls before they become emergencies. <LPBadge plan="Free"/></>}>
               <p style={{fontSize:".98rem",color:"#5E574F",lineHeight:1.7,margin:"0 0 10px"}}>Hundreds of product recalls are issued every year by federal safety authorities, and most homeowners never find out their appliances are affected. Steadwell checks every item you track against the federal recall database, so you are told when there is an actual issue, not only when a warranty is ending.</p>
-              <a href="/" style={{display:"inline-block",marginTop:6,background:"#C16140",color:"#fff",textDecoration:"none",padding:".75rem 1.5rem",borderRadius:11,fontWeight:700,fontSize:".9rem"}}>Check your appliances free →</a>
+              <a href="/?action=signup" style={{display:"inline-block",marginTop:6,background:"#C16140",color:"#fff",textDecoration:"none",padding:".75rem 1.5rem",borderRadius:11,fontWeight:700,fontSize:".9rem"}}>Check your appliances free →</a>
             </LPFeatureRow>
           </div>
         </LPSection>
@@ -36165,12 +36348,12 @@ function WarrantyTrackerPage() {
         </LPSection>
 
         <LPSection alt id="how-it-works">
-          <LPSectionHead h2="From receipt to protected in 60 seconds"/>
+          <LPSectionHead h2="From purchase to protected in about a minute"/>
           <LPGrid cols="repeat(auto-fit,minmax(220px,1fr))" gap={16}>
             {[
-              {num:"01",title:"Scan or enter it",text:"Point your camera at the receipt or nameplate, or type in the details yourself. Either way, under a minute."},
-              {num:"02",title:"Steadwell takes over",text:"We calculate the expiry date, check the item against the federal recall database, and add it to your maintenance schedule if it needs one."},
-              {num:"03",title:"File claims with confidence",text:"When something breaks, the receipt, serial number, and service history are already there. Attach and go."},
+              {num:"01",title:"Add the item",text:"Type the item name and tap the warranty length: 1, 2, 3 or 5 years. Plus and Pro members can scan a receipt or nameplate instead."},
+              {num:"02",title:"Steadwell watches the date",text:"The expiry date is worked out from your purchase date, the item is checked against federal recalls, and it shows as covered, expiring soon or expired."},
+              {num:"03",title:"Get emailed in time",text:"You get an email 30 days and again 7 days before the warranty ends. When something breaks, the receipt photo, serial number and service history are in one place."},
             ].map((s,i)=><LPHowStep key={i} {...s}/>)}
           </LPGrid>
         </LPSection>
@@ -36211,7 +36394,7 @@ function WarrantyTrackerPage() {
               </div>
             ))}
           </LPCard>
-          <p style={{fontSize:".8rem",color:"#A8A09A",marginTop:14}}>AI scanning, maintenance schedules, the PDF history report, and multi-property support are on Plus and Pro. See pricing below.</p>
+          <p style={{fontSize:".8rem",color:"#A8A09A",marginTop:14}}>The Free plan keeps up to 5 uploaded files (receipt photos, item photos and documents). AI scanning, maintenance schedules, the PDF history report, and multi-property support are on Plus and Pro. See pricing below.</p>
         </LPSection>
 
         <LPSection narrow>
@@ -36228,7 +36411,7 @@ function WarrantyTrackerPage() {
                 <div style={{fontSize:"1.4rem",fontWeight:700,marginBottom:2}}>{p.price}<span style={{fontSize:".75rem",fontWeight:500}}>{p.period}</span></div>
                 <div aria-hidden={p.annual ? undefined : "true"} style={{fontSize:".78rem",color:"#7A7370",marginBottom:6,minHeight:16,visibility:p.annual?"visible":"hidden"}}>{p.annual || "\u00A0"}</div>
                 <div style={{fontSize:".82rem",color:"#7A7370",flex:1,marginBottom:16}}>{p.desc}</div>
-                <a href="/" style={{display:"block",textAlign:"center",background:p.popular?"#C16140":"transparent",color:p.popular?"#fff":"#234A3D",border:p.popular?"none":"1.5px solid #234A3D",textDecoration:"none",padding:".6rem 1rem",borderRadius:9,fontWeight:700,fontSize:".85rem"}}>{p.cta}</a>
+                <a href="/?action=signup" style={{display:"block",textAlign:"center",background:p.popular?"#C16140":"transparent",color:p.popular?"#fff":"#234A3D",border:p.popular?"none":"1.5px solid #234A3D",textDecoration:"none",padding:".6rem 1rem",borderRadius:9,fontWeight:700,fontSize:".85rem"}}>{p.cta}</a>
               </LPCard>
             ))}
           </LPGrid>
@@ -36241,7 +36424,7 @@ function WarrantyTrackerPage() {
         </LPSection>
 
         <LPRelated hrefs={["/home-condition-assessment","/recall-alerts","/utility-bill-tracker","/ai-scan"]}/>
-        <LPCTA h2="Stop losing track of warranties you already paid for." sub="Takes 60 seconds to set up. Free forever. Scan your first receipt right now." btnLabel="Start tracking free →" note="Works on any device, no app download needed"/>
+        <LPCTA h2="Stop losing track of warranties you already paid for." sub="Set up your account, then add your first warranty in under a minute. Free to start." btnLabel="Start tracking free →" note="Works on any device, no app download needed"/>
       </main>
       <LPFooter/>
     </div>
@@ -36805,6 +36988,41 @@ function loadEstimatorIntent() {
     if (!ok) { clearEstimatorIntent(); return null; }
     return { project: r.project, scope: typeof r.scope === "string" ? r.scope : "", quote: Number.isFinite(r.quote) && r.quote > 0 ? r.quote : null };
   } catch { clearEstimatorIntent(); return null; }
+}
+
+// Same idea for the warranty page: remember that the visitor came from it, so the dashboard can offer
+// "add your first warranty" after sign-up. Nothing but a timestamp is stored.
+const WARR_INTENT_KEY = "sw_warranty_intent";
+function saveWarrantyIntent() { try { localStorage.setItem(WARR_INTENT_KEY, String(Date.now())); } catch { /* ignore */ } }
+function clearWarrantyIntent() { try { localStorage.removeItem(WARR_INTENT_KEY); } catch { /* ignore */ } }
+function hasWarrantyIntent() {
+  try {
+    const t = Number(localStorage.getItem(WARR_INTENT_KEY));
+    if (!t) return false;
+    if (!(Date.now() - t >= 0 && Date.now() - t <= EST_INTENT_TTL)) { clearWarrantyIntent(); return false; }
+    return true;
+  } catch { return false; }
+}
+const WARR_CARD_OFF_KEY = "sw_warranty_card_off_";
+function WarrantyStartCard({ isOwner, hasWarranty, renter, userId, onAdd }) {
+  const offKey = WARR_CARD_OFF_KEY + (userId || "");
+  const [intent, setIntent] = useState(() => hasWarrantyIntent());
+  const [off, setOff] = useState(() => { try { return !!localStorage.getItem(offKey); } catch { return false; } });
+  useEffect(() => { if (hasWarranty && intent) { clearWarrantyIntent(); setIntent(false); } }, [hasWarranty, intent]);
+  // Shown to someone who came from the warranty page, and to every renter (who skips the home setup) until they add an item.
+  if (!isOwner || hasWarranty || off || !(intent || renter)) return null;
+  const dismiss = () => { clearWarrantyIntent(); try { localStorage.setItem(offKey, "1"); } catch { /* ignore */ } setIntent(false); setOff(true); };
+  const add = () => { clearWarrantyIntent(); setIntent(false); onAdd(); };
+  return (
+    <div style={{margin:"0 0 1rem",background:"var(--white)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:"1rem"}}>
+      <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",marginBottom:".35rem"}}>{renter && !intent ? "Add something you own" : "Add your first warranty"}</div>
+      <div style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,marginBottom:".85rem"}}>{renter && !intent ? "A TV, a laptop, an appliance. " : ""}Type the item, tap how long the warranty lasts, and attach the receipt photo. We will email you 30 and 7 days before it ends.</div>
+      <div style={{display:"flex",gap:".6rem",flexWrap:"wrap"}}>
+        <button type="button" onClick={add} style={{background:"#234A3D",color:"#fff",border:"none",borderRadius:10,padding:".7rem 1.1rem",fontWeight:700,fontSize:".86rem",cursor:"pointer",fontFamily:"inherit"}}>Add a warranty</button>
+        <button type="button" onClick={dismiss} style={{background:"none",border:"none",color:"#7A7370",fontSize:".84rem",cursor:"pointer",padding:".7rem .4rem",fontFamily:"inherit"}}>Not now</button>
+      </div>
+    </div>
+  );
 }
 
 function ProjectEstimator({ location = "projects", showForecastLink = false, compact = false }) {
