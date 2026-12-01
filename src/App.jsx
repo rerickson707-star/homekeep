@@ -28717,6 +28717,30 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
+  // ── An unverified email is confirmed from the email link, often in another browser or the phone's mail app.
+  // The saved login session still says "not verified" until it is refreshed, so while the address is unverified,
+  // re-check whenever the person comes back to this tab (at most every 15 seconds), and say so when it flips.
+  const emailIsUnverified = session?.user?.app_metadata?.email_verified === false;
+  const wasUnverified = useRef(false);
+  useEffect(() => {
+    if (wasUnverified.current && session && !emailIsUnverified) toast("Email confirmed. Thanks!");
+    wasUnverified.current = !!session && emailIsUnverified;
+  }, [emailIsUnverified, !!session]);
+  useEffect(() => {
+    if (!emailIsUnverified) return;
+    let last = 0;
+    const recheck = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - last < 15000) return;
+      last = now;
+      supabase.auth.refreshSession().catch(() => {});
+    };
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
+    return () => { window.removeEventListener("focus", recheck); document.removeEventListener("visibilitychange", recheck); };
+  }, [emailIsUnverified]);
+
   // ── Load data when user logs in
   useEffect(() => {
     if (!session?.user) {
