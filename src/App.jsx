@@ -131,13 +131,20 @@ const CA_POSTAL_RE = /\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][ -]?\d[ABCEGHJ-NP
 const CA_PROVINCE_RE = /,\s*(AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\b\.?(?:\s*,|\s+[A-Z]\d|\s*$)/i;
 function addressRegion(addr) {
   const a = String(addr || "");
+  // "..., Canada" or a Canadian postal code settles it, even when the house number has five digits (10180 101 St, Edmonton).
+  if (/,\s*canada\s*$/i.test(a) || CA_POSTAL_RE.test(a)) return "ca";
   if (/\b\d{5}(?:-\d{4})?\b/.test(a)) return "us";
-  if (/\bcanada\b/i.test(a) || CA_POSTAL_RE.test(a) || CA_PROVINCE_RE.test(a)) return "ca";
+  if (/\bcanada\b/i.test(a) || CA_PROVINCE_RE.test(a)) return "ca";
   return "unknown";
 }
 const ADDR_REGION_TITLE = "Steadwell is built for U.S. homes";
 const ADDR_REGION_BODY = "You can still use everything in Steadwell. Some address and regional data, such as property details, climate-based maintenance tips and local hazards, may be limited or incorrect for homes outside the U.S. Check anything that looks off against what you know about your home.";
 const ADDR_REGION_SHORT = "Steadwell is built for U.S. addresses. If your home is outside the U.S., you can still use everything, but some address and regional data may be limited or incorrect.";
+
+// Fields that come from a property lookup for ONE specific house. When the address changes and no new lookup replaces them,
+// they describe the previous home (its photo, value, schools), so they are cleared. user_photo_url, an uploaded photo, is kept.
+const LOOKED_UP_FIELDS = ["photo_url","zpid","zestimate","rent_zestimate","tax_history","price_history","schools","last_sale_price","last_sale_date","description"];
+function clearLookedUp(d) { const o = { ...d }; LOOKED_UP_FIELDS.forEach(k => { o[k] = ""; }); return o; }
 
 function getClimateZone(profile) {
   if (!profile) return 2; // default to zone 2 (hot/humid) since app is FL-based
@@ -6128,6 +6135,8 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
   const runAddressLookup = async (addr) => {
     // A renter's address is for local reminders only. A lookup would return the building's value, tax and sale history, which is not theirs.
     if (occupancy === "renter") { setLookupState("skipped"); return; }
+    // The property data source covers the U.S. only: do not wait on a lookup that cannot find a Canadian home.
+    if (addressRegion(addr) === "ca") { setLookupState("notfound"); return; }
     setLookupState("loading");
     try {
       const result = await lookupProperty(addr);
@@ -6648,7 +6657,7 @@ async function googlePlacesAutocomplete(input, key) {
     },
     body: JSON.stringify({
       input,
-      includedRegionCodes: ["us"],
+      includedRegionCodes: ["us", "ca"],
       languageCode: "en",
     }),
   });
@@ -12442,6 +12451,14 @@ function ProfileForm({ data, onChange, userId, photoPos=40, onPhotoPos, planData
 
   const handleLookup = async () => {
     if (!lookupAddr.trim()) return;
+    // A Canadian address is saved as typed. The property data source is U.S. only, so skip the lookup (and its limit and warning).
+    if (addressRegion(lookupAddr) === "ca") {
+      setSuggestions([]); setShowSuggestions(false); setPreview(null); setShowLookupWarning(false);
+      const changed = !!(data.address && data.address.trim() !== lookupAddr.trim());
+      onChange({ ...(changed ? clearLookedUp(data) : data), address: lookupAddr.trim() });
+      setLookupState("notfound"); setLookupMsg("");
+      return;
+    }
     // Guard: check lookup limit
     if (atLimit) {
       setLookupState("blocked");
@@ -12476,6 +12493,8 @@ function ProfileForm({ data, onChange, userId, photoPos=40, onPhotoPos, planData
     try {
       const result = await lookupProperty(lookupAddr.trim());
       if (!result) {
+        // Nothing found for the new address: do not leave the old home's photo and values attached to it.
+        if (isAddressChange) onChange({ ...clearLookedUp(data), address: lookupAddr.trim() });
         setLookupState("notfound");
         setLookupMsg("");
         return;
@@ -24625,13 +24644,20 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
       payload.last_sale_price = "";
       payload.last_sale_date  = "";
     }
+    // The same goes for everything else a property lookup saved for the old house (photo, value, schools, tax and price history).
+    // A field the person changed, or a lookup replaced, differs from what was saved and is kept; a field still equal to the old
+    // house's value is cleared, so the home card falls back to the street view of the address on file.
+    if (profile?.id && normAddr(profile.address) && normAddr(editData.address) !== normAddr(profile.address)) {
+      const same = (a, b) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
+      LOOKED_UP_FIELDS.forEach(k => { if (same(editData[k], profile[k])) payload[k] = ""; });
+    }
     // A price typed by hand is the owner's own record: a later "Refresh data" must never wipe it.
     if (profile?.id && priceTouched && String(editData.last_sale_price || "").trim()) {
       try { localStorage.setItem(`sw_sale_manual_${profile.id}`, "1"); } catch {}
     }
     if(profile?.id) {
       const {error} = await supabase.from("profiles").update(payload).eq("id",profile.id).eq("user_id",userId);
-      if(!error) { setProfile({...editData,last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓"); }
+      if(!error) { setProfile({...editData,...Object.fromEntries(LOOKED_UP_FIELDS.map(k=>[k,payload[k]])),last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓"); }
       else toast("Error saving","error");
     } else {
       const {data,error} = await supabase.from("profiles").insert([{...payload,user_id:userId}]).select();
@@ -24773,6 +24799,8 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   // instead of silently showing nothing.
   const refreshPropertyData = async () => {
     if (!profile?.address) { toast("Add your address first","error"); return false; }
+    // The value and public-record source covers the U.S. only, and can match a Canadian street to the wrong U.S. home.
+    if (addressRegion(profile.address) === "ca") { toast("Property value and records aren't available for Canadian addresses. You can edit the details yourself.","error"); return false; }
     try {
       const result = await lookupProperty(profile.address);
       if (!result) { toast("No data found for this address","error"); return false; }
@@ -27690,6 +27718,7 @@ function AddPropertyModal({ userId, onClose, onCreated }) {
   const selectSug = async (s) => {
     setAddress(s.description); setSelectedAddress(s.description);
     setSuggestions([]);
+    if (addressRegion(s.description) === "ca") { setLookupState("notfound"); return; }
     setLookupState("loading");
     try {
       const result = await lookupProperty(s.description);
