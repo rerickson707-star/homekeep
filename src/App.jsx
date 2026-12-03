@@ -4383,6 +4383,24 @@ const isTaskOverdue = (t, today = localISO()) => {
   if (s === "Overdue") return true;
   return !!t.due_date && String(t.due_date).slice(0, 10) < today;
 };
+// A fixed schedule (pool every week, lawn every two weeks) puts every date in the tasks table at once.
+// For lists and counts it is one task: its earliest open date stands for the whole schedule, and the
+// later open dates are only on the calendar. Completed dates always count. Every other task passes through.
+// Used by the Tasks list, the counts and badges, the Dashboard and Home Health so they all agree.
+const collapseFixedSeries = (tasks = []) => {
+  const isFixedOpen = (t) => t && t.series_id && t.recur_mode === "fixed" && t.status !== "Completed" && t.due_date;
+  const head = {};
+  tasks.forEach(t => { if (isFixedOpen(t) && (!head[t.series_id] || String(t.due_date) < String(head[t.series_id].due_date))) head[t.series_id] = t; });
+  const more = {};
+  const kept = tasks.filter(t => {
+    if (!isFixedOpen(t)) return true;
+    if (head[t.series_id].id === t.id) return true;
+    more[t.series_id] = (more[t.series_id] || 0) + 1;
+    return false;
+  });
+  return { kept, more };
+};
+const countableTasks = (tasks = []) => collapseFixedSeries(tasks).kept;
 
 // ─── PRIVATE FILE STORAGE (signed URLs) ──────────────────────────────────────
 // The "expense-files" bucket is PRIVATE. Rows keep storing the original object URL
@@ -8451,8 +8469,9 @@ function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=
           <label>Linked Asset (optional)</label>
           <select value={data.asset_id||""} onChange={e=>f("asset_id",e.target.value||null)}>
             <option value="">No asset linked</option>
-            {assets.map(a=>(
-              <option key={a.id} value={a.id}>{ASSET_ICONS[a.category]||"🔧"} {a.item}{a.category?` · ${a.category}`:""}</option>
+            {/* Retired items are not offered, but a task already linked to one keeps showing it. Warranty-only records are offered and labelled. */}
+            {assets.filter(a => !a.retired_at || a.id === data.asset_id).map(a=>(
+              <option key={a.id} value={a.id}>{ASSET_ICONS[a.category]||"🔧"} {a.item}{a.category?` · ${a.category}`:""}{a.warranty_only?" (warranty only)":""}{a.retired_at?" (retired)":""}</option>
             ))}
           </select>
         </div>
@@ -13252,7 +13271,7 @@ function AskSteadwell({ session, propertyId, profile, homeCount = 1, planData, w
     if (has(/roof/i)) assetQs.push("When should I replace my roof?");
     if (has(/hvac|air handler|furnace|condens|a\/c|ac unit/i)) assetQs.push("How old is my HVAC, and what should I plan for?");
     if (has(/water heater/i)) assetQs.push("Is my water heater near the end of its life?");
-    const overdue = tasks.filter(t => isTaskOverdue(t)).length;
+    const overdue = countableTasks(tasks).filter(t => isTaskOverdue(t)).length;
     const s = assetQs.slice(0, 2);
     if (overdue) s.push(`I have ${overdue} overdue task${overdue > 1 ? "s" : ""}. What should I do first?`);
     if (/\bFL\b|florida/i.test(profile?.address || "")) s.push("Am I ready for hurricane season?");
@@ -13523,7 +13542,7 @@ function SearchBar({ tasks, warranties, expenses, serviceLogs=[], contractors=[]
       label: "Tasks",
       limit: 3,
       icon: "✓",
-      items: tasks
+      items: countableTasks(tasks)   // a fixed schedule shows once (its next date)
         .filter(inHome)
         .filter(t => match(t.title) || match(t.category) || match(t.notes))
         .map(t => {
@@ -15033,8 +15052,9 @@ function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate,
   // focused on "what needs doing today" (urgency, below); this is only a
   // pointer to the single canonical score and its factor breakdown.
   const { score: homeHealthScore, grade: homeHealthGrade, color: homeHealthColor, factors: homeHealthFactors } = computeHealthScore(tasks, warranties, profile, serviceLogs, recalls);
-  const overdue  = tasks.filter(t => isTaskOverdue(t)).length;
-  const upcoming = tasks.filter(t => { const d=daysTo(t.due_date); return d!==null&&d>=0&&d<=30&&t.status!=="Completed"&&!isTaskOverdue(t); }).sort((a,b)=>daysTo(a.due_date)-daysTo(b.due_date));
+  const listed   = countableTasks(tasks);   // a fixed schedule counts once, like the Tasks list
+  const overdue  = listed.filter(t => isTaskOverdue(t)).length;
+  const upcoming = listed.filter(t => { const d=daysTo(t.due_date); return d!==null&&d>=0&&d<=30&&t.status!=="Completed"&&!isTaskOverdue(t); }).sort((a,b)=>daysTo(a.due_date)-daysTo(b.due_date));
   const yr = new Date().getFullYear();
   const serviceAllTime = serviceLogs.reduce((s,l)=>s+Number(l.cost||0),0);
   const serviceThisYr  = serviceLogs.filter(l=>l.service_date?.startsWith(String(yr))).reduce((s,l)=>s+Number(l.cost||0),0);
@@ -15124,7 +15144,7 @@ function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate,
   });
 
   // 2. Overdue tasks
-  tasks.filter(t => isTaskOverdue(t)).forEach(t => {
+  listed.filter(t => isTaskOverdue(t)).forEach(t => {
     const d = daysTo(t.due_date);
     allFeedItems.push({
       id:     `overdue-${t.id}`,
@@ -15218,7 +15238,7 @@ function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate,
   const heroStatus   = heroLevel === "bad"  ? "Action required"
                      : heroLevel === "warn" ? "Attention needed"
                      : "On track";
-  const heroSub      = heroLevel === "bad"  ? `${urgentCount} urgent item${urgentCount !== 1 ? "s" : ""} — take care of these today`
+  const heroSub      = heroLevel === "bad"  ? `${urgentCount} urgent item${urgentCount !== 1 ? "s" : ""} — take care of these today${warnCount > 0 ? `, plus ${warnCount} to look at soon` : ""}`
                      : heroLevel === "warn" ? `${warnCount} thing${warnCount !== 1 ? "s" : ""} to take care of soon`
                      : upcoming.length > 0  ? `Next task due ${fmtD(upcoming[0]?.due_date)}`
                      : "Nothing overdue, no recalls, no renewals due";
@@ -15308,7 +15328,7 @@ function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate,
            computeHealthScore, same as My Home, so they never disagree) ── */}
       {!isNewUser && (() => {
         const scoreOn = !!planData.healthScore;
-        const overdueN = tasks.filter(t => isTaskOverdue(t)).length;
+        const overdueN = overdue;
         const scoreRing = homeHealthScore >= 90 ? "#7DCBA1" : homeHealthScore >= 75 ? "#A9D8B5" : homeHealthScore >= 60 ? "#F0CE7A" : "#F0A57F";
         const R = 40, C = 2 * Math.PI * R;
         const stats = [
@@ -15506,7 +15526,7 @@ function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate,
         )}
         {hiddenFeedCount > 0 && (
           <button onClick={()=>setShowAllFeed(v=>!v)} style={{display:"block",width:"100%",padding:".8rem 1.25rem",background:"var(--white)",border:"none",borderTop:"1px solid var(--cream2)",fontFamily:"inherit",fontSize:".8rem",fontWeight:700,color:"var(--pine)",cursor:"pointer",textAlign:"left"}}>
-            {showAllFeed ? "Show top 5 only ▴" : `View all ${orderedFeed.length} items →`}
+            {showAllFeed ? "Show top 5 only ▴" : allUpcomingItems.length > 0 && allActionItems.length > 0 ? `View all ${allActionItems.length} to act on and ${allUpcomingItems.length} coming up →` : `View all ${orderedFeed.length} items →`}
           </button>
         )}
 
@@ -16126,7 +16146,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     setModal(true);
   };
 
-  const overdueCount = tasks.filter(t => isTaskOverdue(t)).length;
+  const overdueCount = countableTasks(tasks).filter(t => isTaskOverdue(t)).length;
 
   // Which time bucket a task falls in — drives the summary tiles, the
   // due-date filter and the grouped list headings.
@@ -16138,19 +16158,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     return d <= 7 ? "week" : "later";
   };
   // A fixed schedule shows only its next open date in this list (the calendar shows every date), plus how many more follow.
-  const { listTasks, seriesMore } = useMemo(() => {
-    const isFixedOpen = (t) => t.series_id && t.recur_mode === "fixed" && t.status !== "Completed" && t.due_date;
-    const head = {};
-    tasks.forEach(t => { if (isFixedOpen(t) && (!head[t.series_id] || String(t.due_date) < String(head[t.series_id].due_date))) head[t.series_id] = t; });
-    const more = {};
-    const kept = tasks.filter(t => {
-      if (!isFixedOpen(t)) return true;
-      if (head[t.series_id].id === t.id) return true;
-      more[t.series_id] = (more[t.series_id] || 0) + 1;
-      return false;
-    });
-    return { listTasks: kept, seriesMore: more };
-  }, [tasks]);
+  const { listTasks, seriesMore } = useMemo(() => { const { kept, more } = collapseFixedSeries(tasks); return { listTasks: kept, seriesMore: more }; }, [tasks]);
   // Completed tasks pile up year after year, so the Done and All views show one year at a time (this year by default).
   // Tasks still to do are never hidden by year, and a search looks across every year.
   const curYear = String(new Date().getFullYear());
@@ -18160,7 +18168,8 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
     // ── Detail view model: tabs, condition summary, notices ──
     const canCondition = !asset.retired_at && !asset.warranty_only;
-    const scheduledTasks = assetTasks.filter(t => t.status !== "Completed").sort((a,b) => (a.due_date||"") < (b.due_date||"") ? -1 : 1);
+    // A fixed schedule shows its next date here, like the Tasks list; the calendar has the rest.
+    const scheduledTasks = countableTasks(assetTasks).filter(t => t.status !== "Completed").sort((a,b) => (a.due_date||"") < (b.due_date||"") ? -1 : 1);
     const completedTasks = assetTasks.filter(t => t.status === "Completed");
     const tabDefs = [
       { id:"overview", label:"Overview" },
@@ -19183,7 +19192,7 @@ function UtilityForm({ data, onChange }) {
         </div>
       </div>
       <div className="fg">
-        <div className="field s2"><label>Name *</label><input value={data.name||""} onChange={e=>f("name",e.target.value)} onFocus={e=>{ if (Object.values(UTIL_TYPES).some(x=>x.label===e.target.value.trim())) e.target.select(); }} placeholder={`e.g. Home ${UTIL_TYPES[data.type||"electric"]?.label||"Electric"}`} /></div>
+        <div className="field s2"><label>Name *</label><input value={data.name||""} onChange={e=>f("name",e.target.value)} onFocus={e=>{ const el=e.target; if (Object.values(UTIL_TYPES).some(x=>x.label===el.value.trim())) setTimeout(()=>{ try { if (document.activeElement===el) el.select(); } catch { /* input gone */ } }, 0); }} placeholder={`e.g. Home ${UTIL_TYPES[data.type||"electric"]?.label||"Electric"}`} /></div>
         <div className="field s2"><label>Provider / Company</label><input value={data.provider||""} onChange={e=>f("provider",e.target.value)} placeholder={data.type==="bundle"?"e.g. your city utilities department":"e.g. Duke Energy"} /></div>
         <div className="field s2"><label>Account Number (optional)</label><input value={data.account_number||""} onChange={e=>f("account_number",e.target.value)} placeholder="For reference only" /></div>
         <div className="field s2"><label>Notes</label><textarea value={data.notes||""} onChange={e=>f("notes",e.target.value)} placeholder="Any details about this utility…" /></div>
@@ -21103,6 +21112,7 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
 const yirType = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.project_id ? "project" : "expense";
 const YIR_TYPE_LABEL = { expense:"Expense", project:"Project", service:"Service", bill:"Bill" };
 const yirYear = d => String(d || "").slice(0, 4);
+const yirCat = e => e.category || (e.project_id ? "Projects" : e._isBill ? "Utilities" : "Uncategorized");
 const yirNote = n => String(n || "").replace(/^Task #\S+ \(completed\)/, "From a completed task");
 function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [] }) {
   const y = String(year);
@@ -21113,7 +21123,7 @@ function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [] }) {
   const byType = {};
   ["expense", "project", "service", "bill"].forEach(t => { const l = inYear.filter(e => yirType(e) === t); byType[t] = { total: sum(l), count: l.length }; });
   const catMap = {};
-  inYear.forEach(e => { const c = e.category || (e.project_id ? "Projects" : "Uncategorized"); (catMap[c] = catMap[c] || { total: 0, count: 0 }); catMap[c].total += Number(e.amount || 0); catMap[c].count++; });
+  inYear.forEach(e => { const c = yirCat(e); (catMap[c] = catMap[c] || { total: 0, count: 0 }); catMap[c].total += Number(e.amount || 0); catMap[c].count++; });
   const cats = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([name, v]) => ({ name, ...v, share: total > 0 ? Math.round(v.total / total * 100) : 0 }));
   const months = Array.from({ length: 12 }, (_, i) => sum(inYear.filter(e => String(e.date).slice(5, 7) === String(i + 1).padStart(2, "0"))));
   const top = Math.max(0, ...months);
@@ -21128,7 +21138,7 @@ function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [] }) {
     count: inYear.length, byType, cats, months, busiest, avgMonth: total / (Number(y) === new Date().getFullYear() ? new Date().getMonth() + 1 : 12), biggest,
     visits: visits.length, assetsServiced: new Set(visits.map(l => l.asset_id).filter(Boolean)).size,
     tasksDone: tasks.filter(t => t.status === "Completed" && yirYear(t.due_date) === y).length,
-    tasksStillOpen: tasks.filter(t => t.status !== "Completed" && yirYear(t.due_date) === y && String(t.due_date).slice(0, 10) < today).length,
+    tasksStillOpen: countableTasks(tasks).filter(t => t.status !== "Completed" && yirYear(t.due_date) === y && String(t.due_date).slice(0, 10) < today).length,
     utilities: Object.entries(utilMap).sort((a, b) => b[1] - a[1]).map(([type, amount]) => ({ type, amount })),
     lines: inYear,
   };
@@ -21140,7 +21150,7 @@ function yearReviewCsv({ year, items = [], projects = [] }) {
   const lines = items.filter(e => yirYear(e.date) === String(year)).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
   const linked = e => (e.project_id && projects.find(p => p.id === e.project_id)?.name) || e._assetName || "";
   const rows = [["Date", "Type", "Description", "Category", "Vendor", "Linked to", "Notes", "Amount"]];
-  lines.forEach(e => rows.push([String(e.date || "").slice(0, 10), YIR_TYPE_LABEL[yirType(e)], safe(e.description), e.category || (e.project_id ? "Projects" : (e._isBill ? "Utilities" : "")), safe(e.vendor), safe(linked(e)), safe(yirNote(e.notes)), Number(e.amount || 0).toFixed(2)]));
+  lines.forEach(e => rows.push([String(e.date || "").slice(0, 10), YIR_TYPE_LABEL[yirType(e)], safe(e.description), yirCat(e), safe(e.vendor), safe(linked(e)), safe(yirNote(e.notes)), Number(e.amount || 0).toFixed(2)]));
   rows.push(["", "", "Total", "", "", "", "", lines.reduce((t, e) => t + Number(e.amount || 0), 0).toFixed(2)]);
   return "﻿" + rows.map(r => r.map(q).join(",")).join("\r\n");
 }
@@ -21151,7 +21161,7 @@ function yearReviewHtml({ summary: s, address, projects = [] }) {
   const row = (cells, right) => "<tr>" + cells.map((c, i) => `<td${right && right.includes(i) ? ' style="text-align:right"' : ""}>${esc(c)}</td>`).join("") + "</tr>";
   const monthRows = s.months.map((v, i) => row([MONTH_NAMES[i], v > 0 ? m$(v) : "None"], [1])).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(s.year)} year in review</title><style>
-  body{font-family:Georgia,'Times New Roman',serif;color:#2A2723;margin:0;background:#f4efe6}
+  body{font-family:Georgia,'Times New Roman',serif;color:#2A2723;margin:0;background:#f4efe6;font-variant-numeric:lining-nums tabular-nums}
   .page{max-width:800px;margin:24px auto;background:#fff;padding:36px 44px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
   h1{font-size:30px;margin:0 0 4px;color:#234A3D} h2{font-size:16px;margin:26px 0 8px;color:#234A3D;border-bottom:1px solid #E8E0D0;padding-bottom:4px}
   .sub{color:#6E665D;font-size:13px;margin-bottom:18px} .tiles{display:flex;gap:12px;flex-wrap:wrap}
@@ -21170,7 +21180,7 @@ function yearReviewHtml({ summary: s, address, projects = [] }) {
   ${s.utilities.length ? `<h2>Utilities</h2><table><tbody>${s.utilities.map(u => row([UTIL_TYPES[u.type]?.label || "Other", m$(u.amount)], [1])).join("")}</tbody></table>` : ""}
   <h2>By month</h2><table><tbody>${monthRows}</tbody></table>
   ${s.biggest.length ? `<h2>Biggest costs</h2><table><tbody>${s.biggest.map(e => row([fmtD(String(e.date || "").slice(0, 10)), e.description, m$(e.amount)], [2])).join("")}</tbody></table>` : ""}
-  <h2>All ${s.count} item${s.count === 1 ? "" : "s"}</h2><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Vendor</th><th style="text-align:right">Amount</th></tr></thead><tbody>${lines.map(e => row([fmtD(String(e.date || "").slice(0, 10)), YIR_TYPE_LABEL[yirType(e)], e.description, e.category || (e.project_id ? "Projects" : (e._isBill ? "Utilities" : "")), e.vendor || "", m$(e.amount)], [5])).join("")}</tbody></table>
+  <h2>All ${s.count} item${s.count === 1 ? "" : "s"}</h2><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Vendor</th><th style="text-align:right">Amount</th></tr></thead><tbody>${lines.map(e => row([fmtD(String(e.date || "").slice(0, 10)), YIR_TYPE_LABEL[yirType(e)], e.description, yirCat(e), e.vendor || "", m$(e.amount)], [5])).join("")}</tbody></table>
   </div></body></html>`;
 }
 function YearReviewModal({ year, summary: s, items, projects = [], address, onClose, toast }) {
@@ -29959,7 +29969,7 @@ export default function App() {
   }
 
   // ── Main app
-  const overdue = tasks.filter(t => isTaskOverdue(t)).length;
+  const overdue = countableTasks(tasks).filter(t => isTaskOverdue(t)).length;
   const TABS = [
     {id:"dashboard", label:"Dashboard",   icon:"🏠"},
     {id:"tasks",     label:"Tasks",      icon:"✓",  badge:overdue},
@@ -40721,8 +40731,11 @@ function computeHealthScore(tasks, warranties, profile, serviceLogs=[], recalls=
   // Factor 1: Task health (0-100) — penalise ONLY tasks that are past due.
   // Scheduled / upcoming tasks are good (they mean the home is being planned
   // for), so an open task with a future due date costs nothing.
-  const totalTasks = tasks.length;
-  const overdue    = tasks.filter(t => isTaskOverdue(t, today)).length;
+  // A fixed schedule counts as one task (its next open date); otherwise 13 future pool dates would
+  // dilute the overdue share and raise the score without anything being done.
+  const scored     = countableTasks(tasks);
+  const totalTasks = scored.length;
+  const overdue    = scored.filter(t => isTaskOverdue(t, today)).length;
   const taskScore  = totalTasks === 0 ? 70
     : Math.max(0, 100 - (overdue / totalTasks) * 100);
 
@@ -40865,7 +40878,7 @@ function HealthScoreWidget({ tasks, warranties, profile, planData, onUpgrade, se
   const dash = (score / 100) * C;
 
   // Contextual summary — what's the most actionable insight right now
-  const overdue   = tasks.filter(t => isTaskOverdue(t)).length;
+  const overdue   = countableTasks(tasks).filter(t => isTaskOverdue(t)).length;
   const noData    = tasks.length === 0 && warranties.length === 0;
   const summary   = noData
     ? "Add tasks and assets to get your score"
