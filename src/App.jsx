@@ -8420,7 +8420,7 @@ function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=
           </label>
         </div>
       )}
-      <div className="field"><label>Est. Cost ($)</label><input type="number" min="0" value={data.cost||""} onChange={e=>f("cost",e.target.value)} placeholder="0" /></div>
+      <div className="field"><label>Cost ($)</label><input type="number" min="0" value={data.cost||""} onChange={e=>f("cost",e.target.value)} placeholder="0" /><div style={{fontSize:".72rem",color:"#7A7370",marginTop:"4px"}}>Added to your home's spending when you mark the task complete.</div></div>
       <div className="field"><label>Contractor</label>
         <ContractorPicker value={data.vendor||""} onChange={v=>f("vendor",v)} contractors={contractors} placeholder="DIY or company name"/>
       </div>
@@ -15656,7 +15656,204 @@ function taskFormPayload(d) {
   return payload;
 }
 
-function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset }) {
+// Everything that follows a task being completed (the next repeat, the service history entry, the spending entry) and Undo for it.
+// Shared by the Tasks tab and the asset page so a task completed in either place does the same things.
+function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, toast }) {
+  // A completed task's cost counts toward the home's spending as an expense (so the dashboard, Money tab and exports all include it).
+  // Tasks linked to an asset already count through their auto service log, and service-created tasks through that log, so they are skipped here.
+  const spendMarker = (id) => "Task #" + id + " (completed)";
+  const spendCounts = (t) => Number(t?.cost) > 0 && !t.asset_id && !(t.notes?.startsWith("[Service]") || t.notes?.startsWith("[Auto-created from service"));
+  const spendRow = (t) => ({ description: t.title, amount: Number(t.cost), date: localISO(), category: t.category || "Maintenance", vendor: t.vendor || null, notes: spendMarker(t.id) });
+  // Adds or updates the expense for a completed task. Returns "added", "updated" or "" (nothing to do / failed).
+  const logTaskSpend = async (t) => {
+    if (!spendCounts(t)) return "";
+    try {
+      const { data: found } = await supabase.from("expenses").select("id").eq("property_id", propertyId).eq("notes", spendMarker(t.id));
+      const { description, amount, category, vendor } = spendRow(t);
+      if (found && found.length) {
+        const { error } = await supabase.from("expenses").update({ description, amount, category, vendor }).eq("id", found[0].id).eq("property_id", propertyId);
+        if (error) return "";
+        setExpenses(prev => prev.map(e => e.id === found[0].id ? { ...e, description, amount, category, vendor } : e));
+        return "updated";
+      }
+      const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t), user_id: userId, property_id: propertyId }]).select();
+      if (error || !data?.[0]) return "";
+      setExpenses(prev => [...prev, data[0]]);
+      return "added";
+    } catch { return ""; }
+  };
+  const removeTaskSpend = async (taskId) => {
+    try {
+      const { error } = await supabase.from("expenses").delete().eq("property_id", propertyId).eq("notes", spendMarker(taskId));
+      if (!error) setExpenses(prev => prev.filter(e => e.notes !== spendMarker(taskId)));
+    } catch { /* the expense stays; it can be deleted from the Money tab */ }
+  };
+
+  // Everything that follows a task being completed: the next repeat and the auto service log.
+  // Used by the circle and menu, and by the edit form, so completing a task either way does the same things.
+  // Returns what Undo needs.
+  const runCompletion = async (t) => {
+    const s = "Completed";
+    {
+      let nextId = null, logId = null, prevServiced = null, logFailed = false, toastMsg = "Marked as Completed ✓";
+
+      // "After I complete it" repeats: create the next one. A fixed schedule already has all its dates, so it creates nothing.
+      if (t.recurring && t.recurring !== "" && !(t.series_id && t.recur_mode === "fixed")) {
+        let nextDate = getNextRecurringDate(t.due_date || localISO(), t.recurring);
+        // Finished late: skip dates that already passed, so the new task is not overdue the moment it is created.
+        for (let i = 0; nextDate && nextDate < localISO() && i < 400; i++) nextDate = getNextRecurringDate(nextDate, t.recurring);
+        if (nextDate) {
+          const nextPayload = {
+            title:     t.title,
+            category:  t.category  || null,
+            priority:  t.priority  || "Medium",
+            status:    "Scheduled",
+            due_date:  nextDate,
+            notes:     t.notes     || null,
+            recurring: t.recurring,
+            asset_id:  t.asset_id  || null,
+            vendor:    t.vendor    || null,
+            cost:      t.cost      || null,
+            user_id:   userId,
+            property_id: propertyId,
+          };
+          if (t.due_time) { nextPayload.due_time = t.due_time; if (durKey(t.duration_min)) nextPayload.duration_min = t.duration_min; }
+          if (t.assigned_to) { nextPayload.assigned_to = t.assigned_to; if (taskAssignees(t).length > 1) nextPayload.assignee_ids = taskAssignees(t); if (t.assigned_by && t.assigned_at) { nextPayload.assigned_by = t.assigned_by; nextPayload.assigned_at = t.assigned_at; } }
+          let { data: created, error: nextErr } = await supabase.from("tasks").insert([nextPayload]).select();
+          if (nextErr && nextPayload.assignee_ids) { delete nextPayload.assignee_ids; ({ data: created, error: nextErr } = await supabase.from("tasks").insert([nextPayload]).select()); }
+          if (nextErr && nextPayload.assigned_to) { delete nextPayload.assigned_to; delete nextPayload.assigned_by; delete nextPayload.assigned_at; ({ data: created } = await supabase.from("tasks").insert([nextPayload]).select()); }
+          if (created) {
+            setTasks(prev => [...prev, created[0]]);
+            nextId = created[0].id;
+            const nextFmt = new Date(nextDate+"T00:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
+            toastMsg = `✓ Done! Next scheduled for ${nextFmt}`;
+          }
+        }
+      }
+
+      // Auto-log service entry when task linked to an asset is completed
+      const isServiceTask = t.notes?.startsWith("[Service]") || t.notes?.startsWith("[Auto-created from service");
+      if(s === "Completed" && t.asset_id && !isServiceTask) {
+        prevServiced = (assets||[]).find(w=>w.id===t.asset_id)?.last_serviced ?? null;
+        // A service entry already linked to this task means it was logged already (done, put back, done): reuse it, never add a second.
+        // A database without the link column (v487 SQL not run yet) falls back to matching the same asset, title and day.
+        let already = null;
+        const byLink = await supabase.from("asset_service_log").select("id").eq("property_id",propertyId).eq("task_id",t.id);
+        if (!byLink.error) already = byLink.data || [];
+        else ({ data: already } = await supabase.from("asset_service_log").select("id").eq("property_id",propertyId).eq("asset_id",t.asset_id).eq("service_date",localISO()).eq("description",t.title).like("notes","Auto-logged from task completion%"));
+        if (!(already && already.length)) {
+          const logRow = {
+            user_id:      userId,
+            property_id:  propertyId,
+            asset_id:     t.asset_id,
+            service_date: localISO(),
+            description:  t.title,
+            cost:         t.cost ? Number(t.cost) : null,
+            notes:        `Auto-logged from task completion${t.vendor ? ` · ${t.vendor}` : ""}`,
+          };
+          let { data: newLog, error: logErr } = await supabase.from("asset_service_log").insert([{ ...logRow, task_id: t.id }]).select();
+          if (logErr) ({ data: newLog, error: logErr } = await supabase.from("asset_service_log").insert([logRow]).select());
+          logId = newLog?.[0]?.id || null;
+          if (logErr || !logId) { toastMsg += " — but the service history entry could not be saved"; logFailed = true; }
+        }
+        await supabase.from("warranties").update({last_serviced: localISO()}).eq("id",t.asset_id).eq("property_id",propertyId);
+        setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: localISO() } : w));
+        const {data: sl} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
+        if(sl) setServiceLogs(sl);
+      }
+
+      // The cost counts toward the home's spending.
+      let spendAdded = false;
+      if (spendCounts(t)) {
+        const r = await logTaskSpend(t);
+        if (r) { spendAdded = true; toastMsg += ` · ${fmt$(t.cost)} added to your spending`; }
+      } else if (t.asset_id && Number(t.cost) > 0 && !isServiceTask && !logFailed && logId) {
+        toastMsg += ` · ${fmt$(t.cost)} added to your spending`;
+      }
+
+      return { nextId, logId, prevServiced, toastMsg, spendAdded };
+    }
+  };
+  // The toast after a completion, with Undo: puts the status back and removes anything completion created
+  // (the next recurring copy, the auto service log).
+  const completionToast = (t, prevStatus, eff) => {
+    const { nextId, logId, prevServiced, toastMsg, spendAdded } = eff;
+    const undo = async () => {
+      await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
+      if (nextId) await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
+      if (spendAdded) await removeTaskSpend(t.id);
+      setTasks(ts => ts.filter(x=>x.id!==nextId).map(x=>x.id===t.id?{...x,status:prevStatus}:x));
+      if (logId) {
+        await supabase.from("asset_service_log").delete().eq("id",logId);
+        await supabase.from("warranties").update({last_serviced: prevServiced}).eq("id",t.asset_id).eq("property_id",propertyId);
+        setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: prevServiced } : w));
+        const {data: sl2} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
+        if (sl2) setServiceLogs(sl2);
+      }
+      toast("Undone — task is back ✓");
+    };
+    toast(toastMsg, "success", { action:{ label:"Undo", onClick:undo } });
+  };
+
+  // The service history entry made when a task was completed is tied to it (asset_service_log.task_id).
+  // Only entries still carrying the auto-logged note are touched, so an entry the person rewrote by hand is left alone.
+  const AUTO_LOG_NOTE = "Auto-logged from task completion";
+  const linkedAutoLogs = async (taskId) => {
+    const { data, error } = await supabase.from("asset_service_log").select("id,asset_id,service_date,notes").eq("property_id", propertyId).eq("task_id", taskId);
+    if (error || !data) return [];
+    return data.filter(l => String(l.notes || "").startsWith(AUTO_LOG_NOTE));
+  };
+  // Putting a completed task back removes the entry it created and rolls the asset's last-serviced date back if it pointed at that entry.
+  const removeTaskLog = async (t) => {
+    try {
+      const gone = await linkedAutoLogs(t.id);
+      if (!gone.length) return false;
+      const { error: dErr } = await supabase.from("asset_service_log").delete().in("id", gone.map(l => l.id)).eq("property_id", propertyId);
+      if (dErr) return false;
+      const goneIds = new Set(gone.map(l => l.id));
+      setServiceLogs(prev => (prev || []).filter(l => !goneIds.has(l.id)));
+      for (const aid of [...new Set(gone.map(l => l.asset_id))]) {
+        const { data: wrow } = await supabase.from("warranties").select("last_serviced").eq("id", aid).eq("property_id", propertyId);
+        const cur = wrow?.[0]?.last_serviced ?? (assets || []).find(w => w.id === aid)?.last_serviced;
+        if (!cur || !gone.some(l => l.asset_id === aid && String(l.service_date).slice(0, 10) === String(cur).slice(0, 10))) continue;
+        const { data: rest } = await supabase.from("asset_service_log").select("service_date").eq("property_id", propertyId).eq("asset_id", aid).order("service_date", { ascending: false }).limit(1);
+        const latest = rest?.[0]?.service_date || null;
+        await supabase.from("warranties").update({ last_serviced: latest }).eq("id", aid).eq("property_id", propertyId);
+        setAssets(prev => (prev || []).map(w => w.id === aid ? { ...w, last_serviced: latest } : w));
+      }
+      return true;
+    } catch { return false; }
+  };
+  // Editing a completed task keeps its auto-logged entry in step with the task's title, cost and contractor.
+  const syncTaskLog = async (merged) => {
+    try {
+      const mine = await linkedAutoLogs(merged.id);
+      if (!mine.length) return;
+      const patch = { description: merged.title, cost: Number(merged.cost) > 0 ? Number(merged.cost) : null, notes: AUTO_LOG_NOTE + (merged.vendor ? " · " + merged.vendor : "") };
+      const ids = mine.map(l => l.id);
+      const { error } = await supabase.from("asset_service_log").update(patch).in("id", ids).eq("property_id", propertyId);
+      if (!error) setServiceLogs(prev => (prev || []).map(l => ids.includes(l.id) ? { ...l, ...patch } : l));
+    } catch { /* the entry keeps its earlier values; it can be edited in the service log */ }
+  };
+
+  // After an edit of a task that was already completed: keep its spending entry and service history entry in step with it,
+  // and drop them if it was put back to open. Returns a short note for the toast ("" when nothing was removed).
+  const syncSpendOnEdit = async (prevStatus, merged) => {
+    if (prevStatus !== "Completed") return "";
+    if (merged.status === "Completed") {
+      if (spendCounts(merged)) await logTaskSpend(merged);
+      else if (!(Number(merged.cost) > 0)) await removeTaskSpend(merged.id);
+      if (merged.asset_id) await syncTaskLog(merged);
+      return "";
+    }
+    await removeTaskSpend(merged.id);
+    const logOut = merged.asset_id ? await removeTaskLog(merged) : false;
+    return logOut ? " · service history entry removed" : "";
+  };
+  return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit };
+}
+
+function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset }) {
   const zone = getClimateZone(profile);
   const climate = getClimateProfile(zone, profile);
   const month = new Date().getMonth();
@@ -15847,7 +16044,9 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
           completionToast(merged, prevTask?.status, await runCompletion(merged));
           if (bad) toast(m + extra, "error");
         } else {
-          toast(used === 0 && !extra ? "Task updated ✓" : m + extra, bad ? "error" : undefined);
+          // A completed task keeps its spending entry in step with its cost and title; one put back to open loses it.
+          const note = await syncSpendOnEdit(prevTask?.status, merged);
+          toast((used === 0 && !extra ? "Task updated ✓" : m + extra) + note, bad ? "error" : undefined);
         }
         await saveFilesFor(editId, editData, taskFileList(prevTask));
       }
@@ -15890,88 +16089,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     setConfirm(null);
   };
 
-  // Everything that follows a task being completed: the next repeat and the auto service log.
-  // Used by the circle and menu, and by the edit form, so completing a task either way does the same things.
-  // Returns what Undo needs.
-  const runCompletion = async (t) => {
-    const s = "Completed";
-    {
-      let nextId = null, logId = null, prevServiced = null, toastMsg = "Marked as Completed ✓";
-
-      // "After I complete it" repeats: create the next one. A fixed schedule already has all its dates, so it creates nothing.
-      if (t.recurring && t.recurring !== "" && !(t.series_id && t.recur_mode === "fixed")) {
-        let nextDate = getNextRecurringDate(t.due_date || localISO(), t.recurring);
-        // Finished late: skip dates that already passed, so the new task is not overdue the moment it is created.
-        for (let i = 0; nextDate && nextDate < localISO() && i < 400; i++) nextDate = getNextRecurringDate(nextDate, t.recurring);
-        if (nextDate) {
-          const nextPayload = {
-            title:     t.title,
-            category:  t.category  || null,
-            priority:  t.priority  || "Medium",
-            status:    "Scheduled",
-            due_date:  nextDate,
-            notes:     t.notes     || null,
-            recurring: t.recurring,
-            asset_id:  t.asset_id  || null,
-            vendor:    t.vendor    || null,
-            cost:      t.cost      || null,
-            user_id:   userId,
-            property_id: propertyId,
-          };
-          if (t.due_time) { nextPayload.due_time = t.due_time; if (durKey(t.duration_min)) nextPayload.duration_min = t.duration_min; }
-          if (t.assigned_to) { nextPayload.assigned_to = t.assigned_to; if (taskAssignees(t).length > 1) nextPayload.assignee_ids = taskAssignees(t); if (t.assigned_by && t.assigned_at) { nextPayload.assigned_by = t.assigned_by; nextPayload.assigned_at = t.assigned_at; } }
-          let { data: created, error: nextErr } = await supabase.from("tasks").insert([nextPayload]).select();
-          if (nextErr && nextPayload.assignee_ids) { delete nextPayload.assignee_ids; ({ data: created, error: nextErr } = await supabase.from("tasks").insert([nextPayload]).select()); }
-          if (nextErr && nextPayload.assigned_to) { delete nextPayload.assigned_to; delete nextPayload.assigned_by; delete nextPayload.assigned_at; ({ data: created } = await supabase.from("tasks").insert([nextPayload]).select()); }
-          if (created) {
-            setTasks(prev => [...prev, created[0]]);
-            nextId = created[0].id;
-            const nextFmt = new Date(nextDate+"T00:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
-            toastMsg = `✓ Done! Next scheduled for ${nextFmt}`;
-          }
-        }
-      }
-
-      // Auto-log service entry when task linked to an asset is completed
-      const isServiceTask = t.notes?.startsWith("[Service]") || t.notes?.startsWith("[Auto-created from service");
-      if(s === "Completed" && t.asset_id && !isServiceTask) {
-        prevServiced = (assets||[]).find(w=>w.id===t.asset_id)?.last_serviced ?? null;
-        const { data: newLog } = await supabase.from("asset_service_log").insert([{
-          user_id:      userId,
-          property_id:  propertyId,
-          asset_id:     t.asset_id,
-          service_date: localISO(),
-          description:  t.title,
-          cost:         t.cost ? Number(t.cost) : null,
-          notes:        `Auto-logged from task completion${t.vendor ? ` · ${t.vendor}` : ""}`,
-        }]).select();
-        logId = newLog?.[0]?.id || null;
-        await supabase.from("warranties").update({last_serviced: localISO()}).eq("id",t.asset_id).eq("property_id",propertyId);
-        const {data: sl} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
-        if(sl) setServiceLogs(sl);
-      }
-
-      return { nextId, logId, prevServiced, toastMsg };
-    }
-  };
-  // The toast after a completion, with Undo: puts the status back and removes anything completion created
-  // (the next recurring copy, the auto service log).
-  const completionToast = (t, prevStatus, eff) => {
-    const { nextId, logId, prevServiced, toastMsg } = eff;
-    const undo = async () => {
-      await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
-      if (nextId) await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
-      setTasks(ts => ts.filter(x=>x.id!==nextId).map(x=>x.id===t.id?{...x,status:prevStatus}:x));
-      if (logId) {
-        await supabase.from("asset_service_log").delete().eq("id",logId);
-        await supabase.from("warranties").update({last_serviced: prevServiced}).eq("id",t.asset_id).eq("property_id",propertyId);
-        const {data: sl2} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
-        if (sl2) setServiceLogs(sl2);
-      }
-      toast("Undone — task is back ✓");
-    };
-    toast(toastMsg, "success", { action:{ label:"Undo", onClick:undo } });
-  };
+  const { runCompletion, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
 
   const toggleStatus = async (t, s) => {
     const {error} = await supabase.from("tasks").update({status:s}).eq("id",t.id).eq("property_id",propertyId);
@@ -15981,7 +16099,13 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         pingNotifications();
         completionToast(t, t.status, await runCompletion(t));
       } else {
-        toast(`Marked as ${s} ✓`);
+        // Putting a completed task back takes its cost out of the spending again.
+        if (t.status === "Completed") {
+          const spendOut = spendCounts(t);
+          if (spendOut) await removeTaskSpend(t.id);
+          const logOut = t.asset_id ? await removeTaskLog(t) : false;
+          toast(`Marked as ${s} ✓` + (spendOut ? " · cost removed from your spending" : "") + (logOut ? " · service history entry removed" : ""));
+        } else toast(`Marked as ${s} ✓`);
       }
     }
   };
@@ -17219,7 +17343,7 @@ function AssetDocsCard({ asset, userId, planData, onUpgrade, toast, version = 0 
   );
 }
 
-function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, propertyId, profile, serviceLogs, setServiceLogs, tasks, setTasks, planData, onUpgrade, onNavigate, contractors=[], people=[], pendingEditId=null, onClearPendingEdit, pendingWarrantyTracker=false, onClearPendingWarranty, pendingSelectedAsset=null, onClearPendingSelected, showWarrantyModule=false, setShowWarrantyModule, pendingNewAsset=null, onClearPendingNewAsset, resetSignal=0, assessments=[], onAssessed }) {
+function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, propertyId, profile, serviceLogs, setServiceLogs, setExpenses, tasks, setTasks, planData, onUpgrade, onNavigate, contractors=[], people=[], pendingEditId=null, onClearPendingEdit, pendingWarrantyTracker=false, onClearPendingWarranty, pendingSelectedAsset=null, onClearPendingSelected, showWarrantyModule=false, setShowWarrantyModule, pendingNewAsset=null, onClearPendingNewAsset, resetSignal=0, assessments=[], onAssessed }) {
   const { locs: assetLocs, loaded: assetLocsLoaded } = useLocations(propertyId);
   // Recall-aware health: Dashboard already runs this same hook (it shares
   // the "sw_recall_cache" localStorage cache, so this normally reads that
@@ -17740,7 +17864,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         toast("Service log updated ✓");
       } else { console.error("Service update error:", error); toast("Error saving: "+error.message,"error"); }
     } else {
-      const {error} = await supabase.from("asset_service_log").insert([{...payload,user_id:userId,property_id:propertyId}]);
+      const {data: logRows, error} = await supabase.from("asset_service_log").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
       if(!error) {
         await reloadServiceLogs();
         await supabase.from("warranties").update({last_serviced:payload.service_date}).eq("id",payload.asset_id);
@@ -17751,6 +17875,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         const linkedAsset = assets.find(a => a.id === payload.asset_id);
         const taskPayload = {
           user_id:    userId,
+          property_id: propertyId,
           title:      payload.description,
           status:     "Completed",
           priority:   "Medium",
@@ -17764,6 +17889,12 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         const {data: taskData, error: taskError} = await supabase.from("tasks").insert([taskPayload]).select();
         if(!taskError && taskData) {
           setTasks(prev => [taskData[0], ...prev]);
+          // Tie the service entry to the task made for it (ignored by a database without the link column).
+          const logId = logRows?.[0]?.id;
+          if (logId) {
+            const { error: linkErr } = await supabase.from("asset_service_log").update({ task_id: taskData[0].id }).eq("id", logId).eq("property_id", propertyId);
+            if (!linkErr) setServiceLogs(prev => (prev || []).map(l => l.id === logId ? { ...l, task_id: taskData[0].id } : l));
+          }
         } else if(taskError) {
           console.error("Auto-task error:", taskError);
         }
@@ -17821,6 +17952,8 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     } else { toast("Could not create task","error"); discardUnsavedTaskFiles(newTaskData); }
   };
 
+  // Completing a task from here does what the Tasks tab does: the service history entry, the next repeat, the spending entry.
+  const { runCompletion, completionToast, syncSpendOnEdit } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
   const saveTaskEdit = async () => {
     if (!editingTask) return;
     if (!taskEditData.title?.trim()) { toast("Please enter a task title","error"); return; }
@@ -17845,7 +17978,16 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         if (r.ok) setTasks(prev => prev.map(t => (t.series_id === merged.series_id && String(t.due_date) > String(merged.due_date) && t.status !== "Completed") ? { ...t, ...r.patch } : t));
         else extra += ". The later dates could not be updated";
       }
-      toast("Task updated ✓" + lost + extra, (lost || /could not|not been run/.test(extra)) ? "error" : undefined);
+      const prevStatus = editingTask.status;
+      const becameDone = merged.status === "Completed" && prevStatus !== "Completed";
+      const bad = !!lost || /could not|not been run/.test(extra);
+      if (becameDone) {
+        completionToast(merged, prevStatus, await runCompletion(merged));
+        if (bad) toast("Task updated" + lost + extra, "error");
+      } else {
+        const note = await syncSpendOnEdit(prevStatus, merged);
+        toast("Task updated ✓" + lost + extra + note, bad ? "error" : undefined);
+      }
       const filesData = taskEditData, taskId = editingTask.id, orig = taskFileList(editingTask);
       setEditingTask(null);
       const r = await saveTaskFiles(taskId, propertyId, filesData, orig);
@@ -18345,7 +18487,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
                     <button type="button" key={s.id} className="ad-row" onClick={()=>openEditService(s)}>
                       <span className="ad-row-main">
                         <span className="ad-row-t">{s.description}</span>
-                        <span className="ad-row-s">{fmtD(s.service_date)}{s.vendor ? `, ${s.vendor}` : ""}</span>
+                        <span className="ad-row-s">{fmtD(s.service_date)}{s.vendor ? `, ${s.vendor}` : ""}{s.task_id ? " · from a task" : ""}</span>
                       </span>
                       <span className="ad-row-r" style={{color:s.cost>0?"var(--dark)":"#B5ADA5"}}>{s.cost>0?fmt$(s.cost):"—"}</span>
                     </button>
@@ -21802,7 +21944,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                                   {e.category&&<span style={{background:"var(--cream2)",color:"#6E665D",fontSize:".7rem",fontWeight:700,padding:"2px 7px",borderRadius:6}}>{e.category}</span>}
                                   {e.vendor&&<span>{e.vendor}</span>}
                                 </div>
-                                {e.notes&&<div style={{fontSize:".8rem",color:"#8A8178",marginTop:".3rem",lineHeight:1.4}}>{e.notes}</div>}
+                                {e.notes&&<div style={{fontSize:".8rem",color:"#8A8178",marginTop:".3rem",lineHeight:1.4}}>{String(e.notes).replace(/^Task #\S+ \(completed\)/, "From a completed task")}</div>}
                                 {e.file_url&&(
                                   <div style={{marginTop:".5rem"}}>
                                     {isImage ? <SImg src={e.file_url} alt="Receipt" style={{width:64,height:64,objectFit:"cover",borderRadius:8,cursor:"pointer",border:"1px solid var(--stone)"}} onClick={()=>setLightbox(e.file_url)}/> :
@@ -22967,7 +23109,7 @@ function buildContractorLedger(contractors, serviceLogs=[], tasks=[], expenses=[
     }
   });
   serviceLogs.forEach(sl => {
-    push(exact(sl.vendor) || mention(sl.notes), { id:"log-"+sl.id, taskId:doneTaskByLog[(sl.asset_id||"")+"|"+String(sl.description||"").trim().toLowerCase()]||null, kind:"log", title:sl.description, date:sl.service_date, cost:Number(sl.cost||0), paid:true, planned:false, ...assetBits(sl.asset_id) });
+    push(exact(sl.vendor) || mention(sl.notes), { id:"log-"+sl.id, taskId:sl.task_id||doneTaskByLog[(sl.asset_id||"")+"|"+String(sl.description||"").trim().toLowerCase()]||null, kind:"log", title:sl.description, date:sl.service_date, cost:Number(sl.cost||0), paid:true, planned:false, ...assetBits(sl.asset_id) });
   });
   const logged = new Set(serviceLogs.map(sl => (sl.asset_id||"")+"|"+String(sl.description||"").trim().toLowerCase()));
   tasks.forEach(t => {
@@ -29721,8 +29863,8 @@ export default function App() {
             <>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
-              <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
-              <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
+              <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
+              <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
               <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
