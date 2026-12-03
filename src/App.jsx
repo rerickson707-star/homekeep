@@ -15873,6 +15873,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     !tasks.some(t => t.title === it.title && (t.status !== "Completed" || (t.due_date||"").slice(0,7) === curYm)));
 
   const [statusF, setStatusF] = useState("Active"); // default to Active — what needs doing
+  const [taskYear, setTaskYear] = useState("auto");   // completed tasks: "auto" (this year) | "all" | "2026" ...
   const [catF, setCatF] = useState("All");
   // Only categories that have tasks (so "Other" and the long tail don't clutter the filter)
   const taskCatsInUse = useMemo(() => {
@@ -16150,10 +16151,21 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     });
     return { listTasks: kept, seriesMore: more };
   }, [tasks]);
-  const bucketCounts = listTasks.reduce((acc, t) => { const b = bucketOf(t); acc[b] = (acc[b]||0) + 1; return acc; }, {});
+  // Completed tasks pile up year after year, so the Done and All views show one year at a time (this year by default).
+  // Tasks still to do are never hidden by year, and a search looks across every year.
+  const curYear = String(new Date().getFullYear());
+  const doneYearOf = (t) => String(t.due_date || "").slice(0, 4);
+  const doneYears = [...new Set(listTasks.filter(t => t.status === "Completed" && /^\d{4}$/.test(doneYearOf(t))).map(doneYearOf))];
+  const showTaskYears = doneYears.some(y => y !== curYear);
+  const taskYearChoices = [...new Set([curYear, ...doneYears])].sort().reverse();
+  const effYear = !showTaskYears ? "all" : taskYear === "auto" ? curYear : taskYear;
+  const inYearScope = (t) => t.status !== "Completed" || effYear === "all" || !/^\d{4}$/.test(doneYearOf(t)) || doneYearOf(t) === effYear;
+  const scopedTasks = listTasks.filter(inYearScope);
+  const doneOutOfScope = listTasks.length - scopedTasks.length;
+  const bucketCounts = scopedTasks.reduce((acc, t) => { const b = bucketOf(t); acc[b] = (acc[b]||0) + 1; return acc; }, {});
   const needle = q.trim().toLowerCase();
 
-  let filtered = listTasks.filter(t => {
+  let filtered = (needle ? listTasks : scopedTasks).filter(t => {
     const statusMatch = statusF === "All" ? true
       : statusF === "Active" ? t.status !== "Completed"
       : t.status === "Completed";
@@ -16336,6 +16348,13 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
           ))}
         </div>
 
+        {showTaskYears && statusF !== "Active" && (
+          <select className="sort-select" aria-label="Year of completed tasks" value={effYear} onChange={e=>setTaskYear(e.target.value === curYear ? "auto" : e.target.value)}>
+            {taskYearChoices.map(y => <option key={y} value={y}>{y}</option>)}
+            <option value="all">All years</option>
+          </select>
+        )}
+
         {/* Category filter — dropdown pill */}
         <div style={{position:"relative"}}>
           <button onClick={()=>setShowCatFilter(v=>!v)} style={{
@@ -16386,6 +16405,14 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
           <option value="cost">Cost</option>
         </select>
       </div>
+
+      {/* Year hint: says what the year filter is hiding and gives a way back */}
+      {showTaskYears && statusF !== "Active" && effYear !== "all" && doneOutOfScope > 0 && !needle && (
+        <div data-testid="task-year-hint" style={{fontSize:".78rem",color:"#7A7370",marginBottom:".6rem"}}>
+          Showing completed tasks from {effYear}. {doneOutOfScope} more {doneOutOfScope===1?"is":"are"} from other years.
+          <button onClick={()=>setTaskYear("all")} style={{marginLeft:".4rem",color:"var(--pine)",background:"none",border:"none",cursor:"pointer",fontSize:".78rem",fontWeight:600,fontFamily:"'Hanken Grotesk',sans-serif"}}>Show all years</button>
+        </div>
+      )}
 
       {/* Active filter summary */}
       {(catF!=="All") && (
@@ -17622,6 +17649,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   };
 
   const [addMode, setAddMode] = useState(null); // null | "choose" | "nameplate" | "smartfill" | "manual"
+  const [logYear, setLogYear] = useState("all");     // service log year: "all" | "2026" ...
 
   const openNew = () => {
     setEditData({condition:"Good"});
@@ -18081,6 +18109,11 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     }
     const assetLogs = serviceLogs.filter(s => s.asset_id === asset.id).sort((a,b)=>new Date(b.service_date)-new Date(a.service_date));
     const assetTasks = (tasks||[]).filter(t => t.asset_id === asset.id);
+    // Service log by year: shows every year until the person picks one, and only offers the choice when entries span years.
+    const logYears = [...new Set(assetLogs.map(l => String(l.service_date || "").slice(0, 4)).filter(y => /^\d{4}$/.test(y)))].sort().reverse();
+    const showLogYears = logYears.length > 1;
+    const effLogYear = showLogYears && logYears.includes(logYear) ? logYear : "all";
+    const shownLogs = effLogYear === "all" ? assetLogs : assetLogs.filter(l => String(l.service_date || "").slice(0, 4) === effLogYear);
     const installDate = asset.install_date || asset.purchase_date;
     // Reuse getAssetHealth's own age/lifespan math (below) instead of a
     // second, separately-drifting copy of it -- this copy was using the
@@ -18509,12 +18542,24 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
                   <div className="ad-card-h">
                     <span className="ad-card-t">Service log</span>
                     {assetLogs.length > 0 && <span style={{fontSize:".8rem",color:"#6E665D",flex:1}}>{assetLogs.length} logged, {fmt$(totalServiceCost)} total</span>}
+                    {showLogYears && (
+                      <select className="sort-select" aria-label="Year of service entries" value={effLogYear} onChange={e=>setLogYear(e.target.value)}>
+                        <option value="all">All years</option>
+                        {logYears.map(y => <option key={y} value={y}>{y}</option>)}
+                      </select>
+                    )}
                     <button className="btn btn-primary btn-sm" onClick={()=>openNewService(asset.id)}>+ Log</button>
                   </div>
+                  {effLogYear !== "all" && (
+                    <div style={{padding:"0 1rem .6rem",fontSize:".78rem",color:"#6E665D"}}>
+                      {shownLogs.length} in {effLogYear}, {fmt$(shownLogs.reduce((t,l)=>t+Number(l.cost||0),0))}.
+                      <button type="button" className="asm-link" style={{marginLeft:".4rem"}} onClick={()=>setLogYear("all")}>Show all years</button>
+                    </div>
+                  )}
                   {assetLogs.length === 0 && completedTasks.length === 0 && (
                     <div style={{padding:"0 1rem 1rem",fontSize:".9rem",color:"#6E665D"}}>No service logged yet. Log repairs and maintenance to keep a record for resale and warranty claims.</div>
                   )}
-                  {assetLogs.map(s => (
+                  {shownLogs.map(s => (
                     <button type="button" key={s.id} className="ad-row" onClick={()=>openEditService(s)}>
                       <span className="ad-row-main">
                         <span className="ad-row-t">{s.description}</span>
@@ -21052,7 +21097,158 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance }) {
+// ─── YEAR IN REVIEW ───────────────────────────────────────────────────────────
+// A one-year look at the home's spending, service and tasks, with a spreadsheet and a printable version.
+// Everything is read from what the Money tab already has; nothing is stored or changed.
+const yirType = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.project_id ? "project" : "expense";
+const YIR_TYPE_LABEL = { expense:"Expense", project:"Project", service:"Service", bill:"Bill" };
+const yirYear = d => String(d || "").slice(0, 4);
+const yirNote = n => String(n || "").replace(/^Task #\S+ \(completed\)/, "From a completed task");
+function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [] }) {
+  const y = String(year);
+  const sum = l => l.reduce((t, e) => t + Number(e.amount || 0), 0);
+  const inYear = items.filter(e => yirYear(e.date) === y);
+  const prev = items.filter(e => yirYear(e.date) === String(Number(y) - 1));
+  const total = sum(inYear), prevTotal = sum(prev);
+  const byType = {};
+  ["expense", "project", "service", "bill"].forEach(t => { const l = inYear.filter(e => yirType(e) === t); byType[t] = { total: sum(l), count: l.length }; });
+  const catMap = {};
+  inYear.forEach(e => { const c = e.category || (e.project_id ? "Projects" : "Uncategorized"); (catMap[c] = catMap[c] || { total: 0, count: 0 }); catMap[c].total += Number(e.amount || 0); catMap[c].count++; });
+  const cats = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([name, v]) => ({ name, ...v, share: total > 0 ? Math.round(v.total / total * 100) : 0 }));
+  const months = Array.from({ length: 12 }, (_, i) => sum(inYear.filter(e => String(e.date).slice(5, 7) === String(i + 1).padStart(2, "0"))));
+  const top = Math.max(0, ...months);
+  const busiest = top > 0 ? months.indexOf(top) : -1;
+  const biggest = [...inYear].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 5);
+  const visits = serviceLogs.filter(l => yirYear(l.service_date) === y);
+  const utilMap = {};
+  inYear.filter(e => e._isBill).forEach(e => { const k = e._utype || "other"; utilMap[k] = (utilMap[k] || 0) + Number(e.amount || 0); });
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    year: y, total, prevTotal, trend: prevTotal > 0 ? Math.round((total - prevTotal) / prevTotal * 100) : null,
+    count: inYear.length, byType, cats, months, busiest, avgMonth: total / (Number(y) === new Date().getFullYear() ? new Date().getMonth() + 1 : 12), biggest,
+    visits: visits.length, assetsServiced: new Set(visits.map(l => l.asset_id).filter(Boolean)).size,
+    tasksDone: tasks.filter(t => t.status === "Completed" && yirYear(t.due_date) === y).length,
+    tasksStillOpen: tasks.filter(t => t.status !== "Completed" && yirYear(t.due_date) === y && String(t.due_date).slice(0, 10) < today).length,
+    utilities: Object.entries(utilMap).sort((a, b) => b[1] - a[1]).map(([type, amount]) => ({ type, amount })),
+    lines: inYear,
+  };
+}
+// Spreadsheet text for the year's line items. Cells that start like a formula are made plain text so a spreadsheet never runs them.
+function yearReviewCsv({ year, items = [], projects = [] }) {
+  const safe = v => { const t = String(v == null ? "" : v); return /^[=+\-@\t\r]/.test(t) ? "'" + t : t; };
+  const q = v => { const t = String(v == null ? "" : v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const lines = items.filter(e => yirYear(e.date) === String(year)).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const linked = e => (e.project_id && projects.find(p => p.id === e.project_id)?.name) || e._assetName || "";
+  const rows = [["Date", "Type", "Description", "Category", "Vendor", "Linked to", "Notes", "Amount"]];
+  lines.forEach(e => rows.push([String(e.date || "").slice(0, 10), YIR_TYPE_LABEL[yirType(e)], safe(e.description), e.category || (e.project_id ? "Projects" : (e._isBill ? "Utilities" : "")), safe(e.vendor), safe(linked(e)), safe(yirNote(e.notes)), Number(e.amount || 0).toFixed(2)]));
+  rows.push(["", "", "Total", "", "", "", "", lines.reduce((t, e) => t + Number(e.amount || 0), 0).toFixed(2)]);
+  return "﻿" + rows.map(r => r.map(q).join(",")).join("\r\n");
+}
+function yearReviewHtml({ summary: s, address, projects = [] }) {
+  const esc = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const m$ = v => "$" + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const lines = [...s.lines].sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const row = (cells, right) => "<tr>" + cells.map((c, i) => `<td${right && right.includes(i) ? ' style="text-align:right"' : ""}>${esc(c)}</td>`).join("") + "</tr>";
+  const monthRows = s.months.map((v, i) => row([MONTH_NAMES[i], v > 0 ? m$(v) : "None"], [1])).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(s.year)} year in review</title><style>
+  body{font-family:Georgia,'Times New Roman',serif;color:#2A2723;margin:0;background:#f4efe6}
+  .page{max-width:800px;margin:24px auto;background:#fff;padding:36px 44px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
+  h1{font-size:30px;margin:0 0 4px;color:#234A3D} h2{font-size:16px;margin:26px 0 8px;color:#234A3D;border-bottom:1px solid #E8E0D0;padding-bottom:4px}
+  .sub{color:#6E665D;font-size:13px;margin-bottom:18px} .tiles{display:flex;gap:12px;flex-wrap:wrap}
+  .tile{flex:1;min-width:130px;background:#F6F1E7;border-radius:10px;padding:12px 14px} .tile b{display:block;font-size:20px;color:#234A3D} .tile span{font-size:12px;color:#6E665D}
+  table{width:100%;border-collapse:collapse;font-size:12.5px} td,th{padding:6px 6px;border-bottom:1px solid #E8E0D0;text-align:left;vertical-align:top} th{font-size:11px;color:#6E665D;text-transform:none}
+  .print-btn{position:fixed;top:14px;right:14px;background:#234A3D;color:#F4EDDF;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer}
+  @media print{.print-btn{display:none} body{background:#fff} .page{margin:0;box-shadow:none;max-width:100%} tr{page-break-inside:avoid} thead{display:table-header-group}}
+  </style></head><body><button class="print-btn" onclick="window.print()">Save as PDF</button><div class="page">
+  <h1>${esc(s.year)} in review</h1><div class="sub">${esc(address || "Your home")}</div>
+  <div class="tiles"><div class="tile"><b>${m$(s.total)}</b><span>Total spent${s.trend !== null ? ` · ${s.trend > 0 ? "up" : "down"} ${Math.abs(s.trend)}% from ${Number(s.year) - 1}` : ""}</span></div>
+  <div class="tile"><b>${m$(s.avgMonth)}</b><span>Average per month</span></div>
+  <div class="tile"><b>${s.visits}</b><span>Service visits${s.assetsServiced ? ` on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : ""}</span></div>
+  <div class="tile"><b>${s.tasksDone}</b><span>Tasks completed</span></div></div>
+  <h2>Where it went</h2><table><thead><tr><th>Category</th><th style="text-align:right">Items</th><th style="text-align:right">Total</th><th style="text-align:right">Share</th></tr></thead><tbody>${s.cats.map(c => row([c.name, c.count, m$(c.total), c.share + "%"], [1, 2, 3])).join("") || row(["Nothing logged", "", "", ""])}</tbody></table>
+  <h2>By type</h2><table><tbody>${["expense", "project", "service", "bill"].filter(t => s.byType[t].count > 0).map(t => row([YIR_TYPE_LABEL[t] + "s", s.byType[t].count + " item" + (s.byType[t].count === 1 ? "" : "s"), m$(s.byType[t].total)], [2])).join("")}</tbody></table>
+  ${s.utilities.length ? `<h2>Utilities</h2><table><tbody>${s.utilities.map(u => row([UTIL_TYPES[u.type]?.label || "Other", m$(u.amount)], [1])).join("")}</tbody></table>` : ""}
+  <h2>By month</h2><table><tbody>${monthRows}</tbody></table>
+  ${s.biggest.length ? `<h2>Biggest costs</h2><table><tbody>${s.biggest.map(e => row([fmtD(String(e.date || "").slice(0, 10)), e.description, m$(e.amount)], [2])).join("")}</tbody></table>` : ""}
+  <h2>All ${s.count} item${s.count === 1 ? "" : "s"}</h2><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Vendor</th><th style="text-align:right">Amount</th></tr></thead><tbody>${lines.map(e => row([fmtD(String(e.date || "").slice(0, 10)), YIR_TYPE_LABEL[yirType(e)], e.description, e.category || (e.project_id ? "Projects" : (e._isBill ? "Utilities" : "")), e.vendor || "", m$(e.amount)], [5])).join("")}</tbody></table>
+  </div></body></html>`;
+}
+function YearReviewModal({ year, summary: s, items, projects = [], address, onClose, toast }) {
+  const cardStyle = { background: "var(--cream2)", borderRadius: 12, padding: ".7rem .8rem" };
+  const download = () => {
+    try {
+      const blob = new Blob([yearReviewCsv({ year, items, projects })], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `steadwell-${year}-year-in-review.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch { toast("Couldn't create the spreadsheet", "error"); }
+  };
+  const print = () => {
+    let w = null;
+    try { w = window.open("", "_blank"); } catch { w = null; }
+    if (!w) { toast("Allow pop-ups to open the printable version", "error"); return; }
+    try { w.opener = null; w.document.write(yearReviewHtml({ summary: s, address, projects })); w.document.close(); }
+    catch { try { w.close(); } catch { /* already closed */ } toast("Couldn't open the printable version", "error"); }
+  };
+  const empty = s.count === 0 && s.visits === 0 && s.tasksDone === 0;
+  return (
+    <Modal title={`${year} in review`} onClose={onClose} footer={
+      <div className="modal-footer" style={{ flexWrap: "wrap" }}>
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        {!empty && <button className="btn btn-ghost" onClick={print}>Print or save as PDF</button>}
+        {s.count > 0 && <button className="btn btn-primary" onClick={download}>Download spreadsheet</button>}
+      </div>
+    }>
+      {empty ? (
+        <p style={{ margin: 0, color: "#6E665D" }}>Nothing was logged in {year}.</p>
+      ) : (
+        <div style={{ display: "grid", gap: ".9rem" }}>
+          <div>
+            <div style={{ fontSize: ".78rem", color: "#6E665D", fontWeight: 600 }}>Total spent in {year}</div>
+            <div style={{ fontFamily: "'Fraunces',serif", fontSize: "2rem", fontWeight: 700, color: "var(--pine)" }}>{fmt$(s.total)}</div>
+            {s.trend !== null && <div style={{ fontSize: ".8rem", fontWeight: 600, color: s.trend > 0 ? "#B0432B" : "#3E7D5A" }}>{s.trend > 0 ? "↑" : "↓"} {Math.abs(s.trend)}% compared with {Number(year) - 1} ({fmt$(s.prevTotal)})</div>}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: ".55rem" }}>
+            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{fmt$(s.avgMonth)}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Average per month</div></div>
+            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{s.busiest >= 0 ? `${MONTH_NAMES[s.busiest]} · ${fmt$(s.months[s.busiest])}` : "None"}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Busiest month</div></div>
+            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{s.visits}{s.assetsServiced ? ` on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : ""}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Service visits</div></div>
+            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{s.tasksDone}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Tasks completed</div></div>
+          </div>
+          {s.cats.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: ".4rem" }}>Where it went</div>
+              {s.cats.slice(0, 6).map(c => (
+                <div key={c.name} style={{ marginBottom: ".45rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem" }}><span>{CAT_ICONS[c.name] || "🔧"} {c.name}</span><strong>{fmt$(c.total)}</strong></div>
+                  <div style={{ height: 6, background: "var(--stone)", borderRadius: 4, overflow: "hidden" }}><div style={{ width: Math.max(c.share, 2) + "%", height: "100%", background: "var(--pine)" }} /></div>
+                  <div style={{ fontSize: ".7rem", color: "#6E665D" }}>{c.share === 0 && c.total > 0 ? "<1" : c.share}% · {c.count} item{c.count === 1 ? "" : "s"}</div>
+                </div>
+              ))}
+              {s.cats.length > 6 && <div style={{ fontSize: ".74rem", color: "#6E665D" }}>and {s.cats.length - 6} more in the spreadsheet</div>}
+            </div>
+          )}
+          {s.utilities.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: ".3rem" }}>Utilities</div>
+              {s.utilities.map(u => <div key={u.type} style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem" }}><span>{UTIL_TYPES[u.type]?.icon || "🧾"} {UTIL_TYPES[u.type]?.label || "Other"}</span><strong>{fmt$(u.amount)}</strong></div>)}
+            </div>
+          )}
+          {s.biggest.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: ".3rem" }}>Biggest costs</div>
+              {s.biggest.map(e => <div key={e.id} style={{ display: "flex", justifyContent: "space-between", gap: ".6rem", fontSize: ".84rem" }}><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.description}</span><strong>{fmt$(e.amount)}</strong></div>)}
+            </div>
+          )}
+          {s.tasksStillOpen > 0 && <div style={{ ...cardStyle, fontSize: ".82rem" }}>{s.tasksStillOpen} task{s.tasksStillOpen === 1 ? " that was" : "s that were"} due in {year} {s.tasksStillOpen === 1 ? "is" : "are"} still open. Check the Tasks tab to finish, move or delete {s.tasksStillOpen === 1 ? "it" : "them"}.</div>}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [modal, setModal] = useState(false);
@@ -21061,6 +21257,10 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const [catF, setCatF] = useState("All");
   const [sort, setSort] = useState("date_desc");
   const [typeF, setTypeF] = useState("All");       // All | expense | project | service | bill
+  const [yearSel, setYearSel] = useState("cur");   // "cur" (this calendar year) | "all" | "2026" ...
+  const [reviewYear, setReviewYear] = useState(null);   // year shown in the year-in-review window
+  const BANNER_KEY = `sw_yir_dismiss_${userId}`;
+  const [bannerGone, setBannerGone] = useState(() => { try { return JSON.parse(localStorage.getItem(BANNER_KEY) || "[]"); } catch { return []; } });
   const [monthPref, setMonthPref] = useState({});  // month key -> "open" | "closed" (user choices)
   const [confirm, setConfirm] = useState(null);
   // projects/setProjects come from App props
@@ -21364,6 +21564,28 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   // no more adding bills a second time on top of it.
   const allTotal = allExpenseItems.reduce((s,e)=>s+Number(e.amount||0),0);
   const thisYrTotalWithService = thisYrTotal;
+
+  // ── Year picker: spending is viewed one calendar year at a time (this year by default) or all time.
+  // The picker only shows when there is another year to look at. Nothing is hidden or deleted; it is a view.
+  const sumOf = (list) => list.reduce((t,e)=>t+Number(e.amount||0),0);
+  const yearOfItem = e => String(e.date||"").slice(0,4);
+  const yearsWithData = [...new Set(allExpenseItems.map(yearOfItem).filter(y => /^\d{4}$/.test(y)))];
+  const yearChoices = [...new Set([String(yr), ...yearsWithData])].sort().reverse();
+  const showYearPicker = yearsWithData.some(y => y !== String(yr));
+  const selYear = !showYearPicker ? String(yr) : (yearSel === "cur" ? String(yr) : yearSel);   // "all" or "YYYY"
+  const scoped = selYear === "all" ? allExpenseItems : allExpenseItems.filter(e => yearOfItem(e) === selYear);
+  const scopedTotal = sumOf(scoped);
+  const prevScoped = selYear === "all" ? [] : allExpenseItems.filter(e => yearOfItem(e) === String(Number(selYear)-1));
+  const prevScopedTotal = sumOf(prevScoped);
+  const scopedTrend = prevScopedTotal > 0 ? ((scopedTotal - prevScopedTotal) / prevScopedTotal * 100).toFixed(0) : null;
+  const isCurSel = selYear === String(yr);
+  const chartYr = selYear === "all" ? yr : Number(selYear);
+  const pickYear = (y) => { setYearSel(y === String(yr) ? "cur" : y); setCatF("All"); setTypeF("All"); setMonthPref({}); };
+  // Year in review: opens for the selected year; in January a banner offers last year's.
+  const reviewSummary = reviewYear ? buildYearSummary({ year: reviewYear, items: allExpenseItems, tasks, serviceLogs }) : null;
+  const lastYearStr = String(yr - 1);
+  const showJanBanner = new Date().getMonth() === 0 && yearsWithData.includes(lastYearStr) && !bannerGone.includes(lastYearStr);
+  const dismissBanner = () => { const next = [...bannerGone, lastYearStr]; setBannerGone(next); try { localStorage.setItem(BANNER_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ } };
   const trend = lastYrTotal > 0 ? ((thisYrTotalWithService - lastYrTotal) / lastYrTotal * 100).toFixed(0) : null;
 
   // Monthly chart data — current year, ALL sources: expenses + service logs + utility bills.
@@ -21377,9 +21599,9 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const monthlyData = Array.from({length:12},(_,i)=>{
     const m = String(i+1).padStart(2,"0");
     const sums = {};
-    allExpenseItems.forEach(e => { if (e.date?.startsWith(`${yr}-${m}`)) { const k = spendTypeOf(e); sums[k] = (sums[k]||0) + Number(e.amount||0); } });
+    allExpenseItems.forEach(e => { if (e.date?.startsWith(`${chartYr}-${m}`)) { const k = spendTypeOf(e); sums[k] = (sums[k]||0) + Number(e.amount||0); } });
     const segments = SPEND_SERIES.map(s => ({...s, v: sums[s.id]||0})).filter(s => s.v > 0);
-    return { key:`${yr}-${m}`, short:["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][i], full:`${MONTH_LONG[i]} ${yr}`, segments, total: segments.reduce((t,g)=>t+g.v,0), cur: i===curMonth };
+    return { key:`${yr}-${m}`, short:["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][i], full:`${MONTH_LONG[i]} ${chartYr}`, segments, total: segments.reduce((t,g)=>t+g.v,0), cur: i===curMonth && chartYr===yr };
   });
 
   // Category breakdown — include service as "Maintenance"
@@ -21389,7 +21611,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const UNCAT = "Uncategorized";
   // A cost that belongs to a project but has no category of its own is "Projects", not "Uncategorized".
   const catOf = e => e.category || (e.project_id ? "Projects" : UNCAT);
-  allExpenseItems.forEach(e=>{ const c = catOf(e); bycat[c]=(bycat[c]||{total:0,count:0}); bycat[c].total+=Number(e.amount||0); bycat[c].count+=1; });
+  scoped.forEach(e=>{ const c = catOf(e); bycat[c]=(bycat[c]||{total:0,count:0}); bycat[c].total+=Number(e.amount||0); bycat[c].count+=1; });
   const catData = Object.entries(bycat).sort((a,b)=>b[1].total-a[1].total);
   // Whole-number shares that add up to exactly 100 (largest-remainder rounding)
   const catShareMap = (() => {
@@ -21410,7 +21632,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     service: { label:"Service", color:"var(--rust)", bg:"var(--rust-light)" },
     bill:    { label:"Bill",    color:"#B8861E",     bg:"#FBF3DE" },
   };
-  const catFiltered = catF==="All" ? allExpenseItems : allExpenseItems.filter(e=>catOf(e)===catF);
+  const catFiltered = catF==="All" ? scoped : scoped.filter(e=>catOf(e)===catF);
   const typeCounts = catFiltered.reduce((acc,e)=>{ const t=typeOf(e); acc[t]=(acc[t]||0)+1; return acc; },{});
   const typeTabs = ["expense","project","service","bill"].filter(t => typeCounts[t] > 0 || typeF===t);
   const filtered = typeF==="All" ? catFiltered : catFiltered.filter(e => typeOf(e)===typeF);
@@ -21425,7 +21647,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const filteredTotal = filtered.reduce((s,e)=>s+Number(e.amount||0),0);
 
   // Biggest single expense this year
-  const biggestThisYear = thisYear.reduce((max,e)=>Number(e.amount||0)>Number(max?.amount||0)?e:max, null);
+  const biggestThisYear = scoped.reduce((max,e)=>Number(e.amount||0)>Number(max?.amount||0)?e:max, null);
 
   // Monthly total for summary line
   const thisMonthNum = new Date().getMonth() + 1;
@@ -21558,19 +21780,48 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         ))}
       </div>
 
+      {reviewSummary && <YearReviewModal year={reviewYear} summary={reviewSummary} items={allExpenseItems} projects={projects} address={propertyAddress} onClose={()=>setReviewYear(null)} toast={toast}/>}
+
       {/* ══════════════════════════════════════════════════════════════
           EXPENSES VIEW
       ══════════════════════════════════════════════════════════════ */}
       {view==="expenses" && (
         <div>
+          {showJanBanner && (
+            <div role="status" data-testid="yir-banner" style={{display:"flex",alignItems:"center",gap:".6rem",flexWrap:"wrap",background:"var(--cream2)",border:"1.5px solid var(--stone)",borderRadius:12,padding:".7rem .9rem",margin:"0 1rem .8rem"}}>
+              <div style={{flex:1,minWidth:200,fontSize:".86rem"}}><strong>Happy new year.</strong> Your {lastYearStr} summary is ready. This year starts fresh, and {lastYearStr} stays one tap away.</div>
+              <button type="button" className="btn btn-primary" onClick={()=>{ setReviewYear(lastYearStr); }}>See {lastYearStr} in review</button>
+              <button type="button" className="btn btn-ghost" onClick={dismissBanner}>Dismiss</button>
+            </div>
+          )}
+          {(showYearPicker || (selYear!=="all" && scoped.length>0)) && (
+            <div style={{display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:".6rem",flexWrap:"wrap",marginBottom:".8rem"}}>
+              {showYearPicker ? (
+                <div className="xt-seg mpad" role="group" aria-label="Choose a year" style={{marginBottom:0,flex:1}}>
+                  {[...yearChoices,"all"].map(y=>(
+                    <button key={y} type="button" className={"xt-btn"+(selYear===y?" on":"")} aria-pressed={selYear===y} onClick={()=>pickYear(y)}>{y==="all"?"All time":y}</button>
+                  ))}
+                </div>
+              ) : <span/>}
+              {selYear!=="all" && scoped.length>0 && (
+                <button type="button" className="btn btn-ghost" style={{whiteSpace:"nowrap"}} onClick={()=>setReviewYear(selYear)}>{selYear} in review</button>
+              )}
+            </div>
+          )}
           {/* Hero */}
           <div className="money-top">
           <div className="mflat money-hero" style={{background:"linear-gradient(150deg,var(--pine-deep),var(--pine-soft))",margin:"0 1rem 1.1rem",borderRadius:"var(--r)",padding:"1.25rem",color:"#fff",position:"relative",overflow:"hidden"}}>
             <div style={{position:"absolute",right:-20,top:-20,width:130,height:130,borderRadius:"50%",background:"rgba(255,255,255,.05)",pointerEvents:"none"}}/>
-            <div style={{fontSize:".78rem",color:"rgba(244,237,223,.78)",fontWeight:600,marginBottom:".3rem"}}>{multiYear ? "All-time home spend" : `${yr} home spend`}</div>
-            <div style={{fontFamily:"'Fraunces',serif",fontSize:"2.4rem",fontWeight:700,letterSpacing:"-.5px",lineHeight:1,marginBottom:"1rem"}}>{fmt$(allTotal)}</div>
+            <div style={{fontSize:".78rem",color:"rgba(244,237,223,.78)",fontWeight:600,marginBottom:".3rem"}}>{selYear==="all" ? (multiYear ? "All-time home spend" : `${yr} home spend`) : `${selYear} home spend`}</div>
+            <div style={{fontFamily:"'Fraunces',serif",fontSize:"2.4rem",fontWeight:700,letterSpacing:"-.5px",lineHeight:1,marginBottom:"1rem"}}>{fmt$(selYear==="all" ? allTotal : scopedTotal)}</div>
             <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:".55rem"}}>
-              {(multiYear ? [
+              {(selYear!=="all" ? [
+                isCurSel ? {val:fmt$(thisMonthTotal), lbl:"This month"}
+                  : (() => { const top = [...monthlyData].sort((a,b)=>b.total-a.total)[0]; return top && top.total>0 ? {val:fmt$(top.total), lbl:`Busiest: ${top.short}`} : {val:"None", lbl:"Busiest month"}; })(),
+                {val:fmt$(scopedTotal/(isCurSel ? curMonth+1 : 12)), lbl:"Avg per month"},
+                prevScopedTotal>0 ? {val:fmt$(prevScopedTotal), lbl:String(Number(selYear)-1), extra:scopedTrend!==null?<div style={{fontSize:".74rem",fontWeight:600,marginTop:".2rem",color:Number(scopedTrend)>0?"#FCA38A":"#7DCBA1"}}>{Number(scopedTrend)>0?"↑":"↓"}{Math.abs(Number(scopedTrend))}% vs {Number(selYear)-1}</div>:null}
+                  : {val:String(scoped.length), lbl:scoped.length===1?"Item logged":"Items logged"},
+              ] : multiYear ? [
                 {val:fmt$(thisYrTotalWithService), lbl:String(yr), extra:trend!==null?<div style={{fontSize:".74rem",fontWeight:600,marginTop:".2rem",color:Number(trend)>0?"#FCA38A":"#7DCBA1"}}>{Number(trend)>0?"↑":"↓"}{Math.abs(Number(trend))}% vs {yr-1}</div>:null},
                 {val:fmt$(lastYrTotal), lbl:String(yr-1)},
                 {val:fmt$(thisMonthTotal), lbl:"This month"},
@@ -21589,8 +21840,8 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
           </div>
 
           {/* Monthly spend chart */}
-          {thisYear.length > 0 && (
-            <div className="money-chart-wrap mflat" style={{margin:"0 1rem 1.1rem"}}><MonthlySpend months={monthlyData} yr={yr}/></div>
+          {monthlyData.some(m => m.total > 0) && (
+            <div className="money-chart-wrap mflat" style={{margin:"0 1rem 1.1rem"}}><MonthlySpend months={monthlyData} yr={chartYr}/></div>
           )}
           </div>
 
@@ -21600,8 +21851,8 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
               <div className="mc-chip" onClick={()=>setCatF("All")} style={{flexShrink:0,background:catF==="All"?"rgba(35,74,61,.05)":"var(--white)",border:`1.5px solid ${catF==="All"?"var(--pine)":"var(--stone)"}`,borderRadius:12,padding:".55rem .85rem",cursor:"pointer",textAlign:"center",minWidth:80}}>
                 <div className="mc-ico" style={{fontSize:"1.1rem",marginBottom:".2rem"}}>🏠</div>
                 <div style={{fontSize:".72rem",fontWeight:700,color:"var(--dark)"}}>All</div>
-                <div style={{fontFamily:"'Fraunces',serif",fontSize:".78rem",fontWeight:700,color:"var(--pine)"}}>{fmt$(allTotal)}</div>
-                <div className="mc-count" style={{fontSize:".65rem",color:"#6E665D",marginTop:".1rem"}}>{allExpenseItems.length} item{allExpenseItems.length!==1?"s":""}</div>
+                <div style={{fontFamily:"'Fraunces',serif",fontSize:".78rem",fontWeight:700,color:"var(--pine)"}}>{fmt$(scopedTotal)}</div>
+                <div className="mc-count" style={{fontSize:".65rem",color:"#6E665D",marginTop:".1rem"}}>{scoped.length} item{scoped.length!==1?"s":""}</div>
               </div>
               {catData.map(([cat,{total,count}],i)=>(
                 <div key={cat} className="mc-chip" onClick={()=>setCatF(catF===cat?"All":cat)} style={{flexShrink:0,background:catF===cat?"rgba(35,74,61,.05)":"var(--white)",border:`1.5px solid ${catF===cat?"var(--pine)":"var(--stone)"}`,borderRadius:12,padding:".55rem .85rem",cursor:"pointer",textAlign:"center",minWidth:90}}>
@@ -21628,7 +21879,15 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
             </div>
           )}
 
-          {sorted.length===0 ? (
+          {sorted.length===0 && selYear!=="all" && scoped.length===0 && allExpenseItems.length>0 ? (
+            <div className="empty">
+              <span className="ei">🗓️</span>
+              <strong>Nothing logged for {selYear} yet</strong>
+              <p>Your earlier years are still here. Pick a year above, or add the first {selYear} expense.</p>
+              <button className="btn btn-primary" onClick={openNew}>＋ Log an expense</button>
+              <button className="btn btn-ghost" onClick={()=>pickYear("all")}>Show all time</button>
+            </div>
+          ) : sorted.length===0 ? (
             <div className="empty">
               <span className="ei">💲</span>
               <strong>{expenses.length===0?"No expenses yet":"No matching expenses"}</strong>
@@ -21678,7 +21937,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
               <div className="money-side-card">
                 <div className="money-side-title">Spending by category</div>
                 <button className={"money-cat"+(catF==="All"?" on":"")} onClick={()=>setCatF("All")}>
-                  <span className="money-cat-row"><span>🏠 All categories</span><strong>{fmt$(allTotal)}</strong></span>
+                  <span className="money-cat-row"><span>🏠 All categories</span><strong>{fmt$(scopedTotal)}</strong></span>
                 </button>
                 {catData.map(([cat,{total,count}],ci)=>{
                   const share = catShareMap[cat] ?? 0;
@@ -29896,7 +30155,7 @@ export default function App() {
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
