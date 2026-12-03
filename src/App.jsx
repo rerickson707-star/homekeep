@@ -4746,13 +4746,39 @@ let _ownerNameCache = "";
 const setOwnerNameCache = (n) => { _ownerNameCache = n || ""; };
 const ownerLabel = (profile) => (profile?._shared ? (profile?.name || "") : (_ownerNameCache || profile?.name || ""));
 
+// ─── LOAD FAILURE BAR (v495) ───────────────────────────────────────────────
+// When part of a home's data can't be read, the lists would otherwise just look empty. This says so and offers a retry.
+function joinWhat(list) {
+  const a = [...new Set(list)];
+  return a.length <= 1 ? (a[0] || "") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
+}
+// Names the parts of the main home load that came back with an error (t, w, e, sl, c are query results).
+function loadFailures({ t, w, e, sl, c }) {
+  const out = [];
+  if (t?.error) out.push("tasks");
+  if (w?.error) out.push("items");
+  if (e?.error || sl?.error) out.push("spending");
+  if (c?.error) out.push("contractors");
+  if (out.length) console.error("Home data load failed:", [t, w, e, sl, c].filter(r => r?.error).map(r => r.error.message).join(" | "));
+  return out;
+}
+function LoadErrorBar({ what = [], onRetry, busy = false }) {
+  if (!what.length) return null;
+  return (
+    <div role="alert" data-testid="load-error" style={{display:"flex",alignItems:"center",gap:".75rem",flexWrap:"wrap",margin:"0 0 1rem",padding:".75rem .9rem",borderRadius:10,background:"#FBEAE5",border:"1px solid #EBC3B6",color:"#7A2E19",fontSize:".88rem",lineHeight:1.45}}>
+      <span style={{flex:"1 1 240px"}}>Your {joinWhat(what)} didn't load, so {what.length === 1 ? "that list" : "those lists"} may look empty. Nothing was deleted.</span>
+      {onRetry && <button className="btn btn-ghost btn-sm" data-testid="load-retry" disabled={busy} onClick={onRetry} style={{background:"#fff"}}>{busy ? "Loading…" : "Try again"}</button>}
+    </div>
+  );
+}
+
 // ─── TOAST HOOK ──────────────────────────────────────────────────────────────
 function useToast() {
   const [toasts, setToasts] = useState([]);
   // opts.action = { label, onClick } adds a button (e.g. Undo) and keeps the toast up longer.
   const show = (msg, type="success", opts) => {
     const id = Date.now() + Math.random();
-    const hold = opts?.action ? 7000 : 2800;
+    const hold = opts?.action ? 7000 : type === "error" ? 6000 : 2800;   // error messages say what to do, so they stay up long enough to read
     setToasts(t => [...t, {id, msg, type, visible:false, action:opts?.action}]);
     setTimeout(() => setToasts(t => t.map(x => x.id===id ? {...x, visible:true} : x)), 30);
     setTimeout(() => setToasts(t => t.map(x => x.id===id ? {...x, visible:false} : x)), hold);
@@ -7980,13 +8006,14 @@ function FeedbackModal({ user, userId, currentTab, onClose }) {
   const [message, setMessage] = useState("");
   const [saving, setSaving]   = useState(false);
   const [done, setDone]       = useState(false);
+  const [sendErr, setSendErr] = useState("");
 
   const submit = async () => {
     if (!message.trim()) return;
-    setSaving(true);
+    setSaving(true); setSendErr("");
     try {
-      // 1. Save to Supabase feedback table
-      await supabase.from("feedback").insert([{
+      // 1. Save to Supabase feedback table. If it doesn't save, say so and keep what was typed.
+      const { error: fbErr } = await supabase.from("feedback").insert([{
         user_id:  userId,
         email:    user.email,
         type,
@@ -7994,6 +8021,7 @@ function FeedbackModal({ user, userId, currentTab, onClose }) {
         message:  message.trim(),
         page:     currentTab,
       }]);
+      if (fbErr) throw fbErr;
 
       // 2. Send notification email via Edge Function
       fetch("https://hjkyameroqufaojuerns.supabase.co/functions/v1/feedback-notification", {
@@ -8012,6 +8040,7 @@ function FeedbackModal({ user, userId, currentTab, onClose }) {
       setTimeout(onClose, 2500);
     } catch (e) {
       console.error(e);
+      setSendErr("Your feedback didn't send. Check your connection and try again. What you wrote is still here.");
     }
     setSaving(false);
   };
@@ -8070,6 +8099,7 @@ function FeedbackModal({ user, userId, currentTab, onClose }) {
             </>
           )}
         </div>
+        {!done && sendErr && <div role="alert" data-testid="feedback-err" style={{margin:"0 1.5rem .75rem",padding:".6rem .8rem",borderRadius:8,background:"#FBEAE5",color:"#9A3B22",fontSize:".85rem",lineHeight:1.45}}>{sendErr}</div>}
         {!done && (
           <div className="modal-footer">
             <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
@@ -14505,7 +14535,8 @@ function EmailInboxModal({ captures, profile, userId, onClose, onUpdate, project
   })();
 
   const dismissVerification = async (c) => {
-    await supabase.from("email_captures").update({ status: "dismissed", reviewed_at: new Date().toISOString() }).eq("id", c.id);
+    const { error } = await supabase.from("email_captures").update({ status: "dismissed", reviewed_at: new Date().toISOString() }).eq("id", c.id);
+    if (error) { toastMsg("Couldn't dismiss this. Check your connection and try again.", "error"); return; }
     onUpdate(c.id, { status: "dismissed" });
   };
   const copyCode = async (c) => {
@@ -14698,9 +14729,10 @@ function EmailInboxModal({ captures, profile, userId, onClose, onUpdate, project
 
   const handleDismiss = async () => {
     if (!selected) return;
-    await supabase.from("email_captures")
+    const { error } = await supabase.from("email_captures")
       .update({ status: "dismissed", reviewed_at: new Date().toISOString() })
       .eq("id", selected.id);
+    if (error) { toastMsg("Couldn't dismiss this. Check your connection and try again.", "error"); return; }
     onUpdate(selected.id, { status: "dismissed" });
     setSelected(null);
   };
@@ -15750,13 +15782,16 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
     } catch { return { r: "" }; }
   };
   // Putting a task back takes all of its charges out of spending. Undo of one completion removes only what it added (by id).
+  // Returns true when the charge is gone (or there was none), false when the delete failed.
   const removeTaskSpend = async (taskId, onlyId = null) => {
     try {
       const marks = [spendMarker(taskId), spendMarkerAgain(taskId)];
       const q = supabase.from("expenses").delete().eq("property_id", propertyId);
       const { error } = onlyId ? await q.eq("id", onlyId) : await q.in("notes", marks);
-      if (!error) setExpenses(prev => prev.filter(e => onlyId ? e.id !== onlyId : !marks.includes(e.notes)));
-    } catch { /* the expense stays; it can be deleted from the Money tab */ }
+      if (error) return false;
+      setExpenses(prev => prev.filter(e => onlyId ? e.id !== onlyId : !marks.includes(e.notes)));
+      return true;
+    } catch { return false; }
   };
 
   // Everything that follows a task being completed: the next repeat and the auto service log.
@@ -15838,8 +15873,9 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
           logId = newLog?.[0]?.id || null;
           if (logErr || !logId) { toastMsg += " — but the service history entry could not be saved"; logFailed = true; }
         }
-        await supabase.from("warranties").update({last_serviced: localISO()}).eq("id",t.asset_id).eq("property_id",propertyId);
-        setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: localISO() } : w));
+        const { error: lsErr } = await supabase.from("warranties").update({last_serviced: localISO()}).eq("id",t.asset_id).eq("property_id",propertyId);
+        if (lsErr) toastMsg += " — but the item's last-serviced date could not be updated";
+        else setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: localISO() } : w));
         const {data: sl} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
         if(sl) setServiceLogs(sl);
       }
@@ -15860,19 +15896,30 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
   // (the next recurring copy, the auto service log).
   const completionToast = (t, prevStatus, eff) => {
     const { nextId, logId, prevServiced, toastMsg, spendAdded, spendId } = eff;
+    // Each step is checked. If the task itself cannot be put back, nothing else is touched and the screen stays as it is.
     const undo = async () => {
-      await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
-      if (nextId) await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
-      if (spendAdded && spendId) await removeTaskSpend(t.id, spendId);
-      setTasks(ts => ts.filter(x=>x.id!==nextId).map(x=>x.id===t.id?{...x,status:prevStatus}:x));
+      const { error: stErr } = await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
+      if (stErr) { toast("Couldn't undo. Check your connection and try again.", "error"); return; }
+      setTasks(ts => ts.map(x=>x.id===t.id?{...x,status:prevStatus}:x));
+      const left = [];
+      if (nextId) {
+        const { error } = await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
+        if (error) left.push("the next repeat"); else setTasks(ts => ts.filter(x=>x.id!==nextId));
+      }
+      if (spendAdded && spendId && !(await removeTaskSpend(t.id, spendId))) left.push("the charge in Money");
       if (logId) {
-        await supabase.from("asset_service_log").delete().eq("id",logId);
-        await supabase.from("warranties").update({last_serviced: prevServiced}).eq("id",t.asset_id).eq("property_id",propertyId);
-        setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: prevServiced } : w));
+        const { error: lgErr } = await supabase.from("asset_service_log").delete().eq("id",logId);
+        if (lgErr) left.push("the service history entry");
+        else {
+          const { error: lsErr } = await supabase.from("warranties").update({last_serviced: prevServiced}).eq("id",t.asset_id).eq("property_id",propertyId);
+          if (lsErr) left.push("the item's last-serviced date");
+          else setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: prevServiced } : w));
+        }
         const {data: sl2} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
         if (sl2) setServiceLogs(sl2);
       }
-      toast("Undone — task is back ✓");
+      if (left.length) toast(`The task is back, but ${fcJoin(left)} could not be undone. Remove ${left.length === 1 ? "it" : "them"} by hand.`, "error");
+      else toast("Undone — task is back ✓");
     };
     toast(toastMsg, "success", { action:{ label:"Undo", onClick:undo } });
   };
@@ -15886,12 +15933,13 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
     return data.filter(l => String(l.notes || "").startsWith(AUTO_LOG_NOTE));
   };
   // Putting a completed task back removes the entry it created and rolls the asset's last-serviced date back if it pointed at that entry.
+  // Returns true when entries were removed, false when there were none, "failed" when the delete did not go through.
   const removeTaskLog = async (t) => {
     try {
       const gone = await linkedAutoLogs(t.id);
       if (!gone.length) return false;
       const { error: dErr } = await supabase.from("asset_service_log").delete().in("id", gone.map(l => l.id)).eq("property_id", propertyId);
-      if (dErr) return false;
+      if (dErr) return "failed";
       const goneIds = new Set(gone.map(l => l.id));
       setServiceLogs(prev => (prev || []).filter(l => !goneIds.has(l.id)));
       for (const aid of [...new Set(gone.map(l => l.asset_id))]) {
@@ -15900,12 +15948,13 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
         if (!cur || !gone.some(l => l.asset_id === aid && String(l.service_date).slice(0, 10) === String(cur).slice(0, 10))) continue;
         const { data: rest } = await supabase.from("asset_service_log").select("service_date").eq("property_id", propertyId).eq("asset_id", aid).order("service_date", { ascending: false }).limit(1);
         const latest = rest?.[0]?.service_date || null;
-        await supabase.from("warranties").update({ last_serviced: latest }).eq("id", aid).eq("property_id", propertyId);
-        setAssets(prev => (prev || []).map(w => w.id === aid ? { ...w, last_serviced: latest } : w));
+        const { error: lsErr } = await supabase.from("warranties").update({ last_serviced: latest }).eq("id", aid).eq("property_id", propertyId);
+        if (!lsErr) setAssets(prev => (prev || []).map(w => w.id === aid ? { ...w, last_serviced: latest } : w));
       }
       return true;
-    } catch { return false; }
+    } catch { return "failed"; }
   };
+  const logNote = (r) => r === true ? " · service history entry removed" : r === "failed" ? " — but its service history entry could not be removed. Delete it on the item's page." : "";
   // Editing a completed task keeps its auto-logged entry in step with the task's title, cost and contractor.
   const syncTaskLog = async (merged) => {
     try {
@@ -15928,11 +15977,11 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
       if (merged.asset_id) await syncTaskLog(merged);
       return "";
     }
-    await removeTaskSpend(merged.id);
+    const spendOk = await removeTaskSpend(merged.id);
     const logOut = merged.asset_id ? await removeTaskLog(merged) : false;
-    return logOut ? " · service history entry removed" : "";
+    return logNote(logOut) + (spendOk ? "" : " — but its cost could not be removed from your spending. Delete it in Money.");
   };
-  return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt };
+  return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote };
 }
 
 function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset }) {
@@ -16159,9 +16208,14 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       const filesGone = tasks.filter(isGone).flatMap(x => taskFileList(x)).map(x => x.url);
       const { error: dErr } = await supabase.from("tasks").delete().eq("series_id", sel.series_id).eq("property_id", propertyId).gte("due_date", sel.due_date).neq("status", "Completed");
       if (!dErr) {
-        await supabase.from("tasks").update({ series_months: 0 }).eq("series_id", sel.series_id).eq("property_id", propertyId);
+        // Ending the schedule is what stops it refilling, so try twice and say so if it still didn't save.
+        const endIt = () => supabase.from("tasks").update({ series_months: 0 }).eq("series_id", sel.series_id).eq("property_id", propertyId);
+        let { error: endErr } = await endIt();
+        if (endErr) ({ error: endErr } = await endIt());
         setTasks(tasks.filter(x => !isGone(x)).map(x => x.series_id === sel.series_id ? { ...x, series_months: 0 } : x));
-        toast("This and all later tasks deleted","error"); removeStoredFiles(filesGone);
+        if (endErr) toast("Those tasks were deleted, but the schedule couldn't be ended, so they may come back the next time you open Steadwell. If they do, delete them again.","error");
+        else toast("This and all later tasks deleted","error");
+        removeStoredFiles(filesGone);
       } else toast("Couldn't delete the schedule","error");
       setConfirm(null);
       return;
@@ -16169,10 +16223,11 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     const goneFiles = taskFileList(tasks.find(t=>t.id===confirm)).map(x => x.url);
     const {error} = await supabase.from("tasks").delete().eq("id",confirm).eq("property_id",propertyId);
     if(!error) { setTasks(tasks.filter(t=>t.id!==confirm)); toast("Task deleted","error"); removeStoredFiles(goneFiles); }
+    else toast("Couldn't delete the task. Check your connection and try again.","error");
     setConfirm(null);
   };
 
-  const { runCompletion, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
+  const { runCompletion, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
 
   const toggleStatus = async (t, s) => {
     const {error} = await supabase.from("tasks").update({status:s}).eq("id",t.id).eq("property_id",propertyId);
@@ -16185,12 +16240,13 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         // Putting a completed task back takes its cost out of the spending again.
         if (t.status === "Completed") {
           const spendOut = spendCounts(t);
-          if (spendOut) await removeTaskSpend(t.id);
+          const spendOk = spendOut ? await removeTaskSpend(t.id) : true;
           const logOut = t.asset_id ? await removeTaskLog(t) : false;
-          toast(`Marked as ${s} ✓` + (spendOut ? " · cost removed from your spending" : "") + (logOut ? " · service history entry removed" : ""));
+          toast(`Marked as ${s} ✓` + (spendOut && spendOk ? " · cost removed from your spending" : "") + logNote(logOut)
+            + (spendOk ? "" : " — but its cost could not be removed from your spending. Delete it in Money."), spendOk && logOut !== "failed" ? undefined : "error");
         } else toast(`Marked as ${s} ✓`);
       }
-    }
+    } else toast("Couldn't update the task. Check your connection and try again.","error");
   };
 
   const addSeasonalTask = (it) => {
@@ -17922,7 +17978,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       setAssets(assets.filter(a => a.id !== id));
       toast("Asset permanently deleted","error");
       setSelectedAsset(null);
-    }
+    } else toast("Couldn't delete this item. Check your connection and try again.","error");
     setRetireConfirm(null);
     setConfirm(null);
   };
@@ -17958,6 +18014,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     };
     // Photos and files are saved in a second step after the entry, so a database without the column still saves the entry.
     const filesData = serviceEditData;
+    let lsNote = "";
     const saveServiceFilesFor = async (logId, original) => {
       const r = await saveTaskFiles(logId, propertyId, filesData, original, "asset_service_log");
       if (r.ok && r.saved) setServiceLogs(prev => (prev || []).map(l => l.id === logId ? { ...l, attachments: r.list.length ? r.list : null } : l));
@@ -17968,17 +18025,19 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       const {error} = await supabase.from("asset_service_log").update(payload).eq("id",serviceEditId);
       if(!error) {
         await reloadServiceLogs();
-        await supabase.from("warranties").update({last_serviced:payload.service_date}).eq("id",payload.asset_id);
-        setAssets(assets.map(a=>a.id===payload.asset_id?{...a,last_serviced:payload.service_date}:a));
-        toast("Service log updated ✓");
+        const { error: lsErr } = await supabase.from("warranties").update({last_serviced:payload.service_date}).eq("id",payload.asset_id);
+        if (lsErr) lsNote = " — but the item's last-serviced date could not be updated";
+        else setAssets(prev => (prev||[]).map(a=>a.id===payload.asset_id?{...a,last_serviced:payload.service_date}:a));
+        toast("Service log updated ✓" + lsNote, lsNote ? "error" : undefined);
         await saveServiceFilesFor(serviceEditId, origFiles);
       } else { console.error("Service update error:", error); toast("Error saving: "+error.message,"error"); discardUnsavedTaskFiles(filesData); }
     } else {
       const {data: logRows, error} = await supabase.from("asset_service_log").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
       if(!error) {
         await reloadServiceLogs();
-        await supabase.from("warranties").update({last_serviced:payload.service_date}).eq("id",payload.asset_id);
-        setAssets(assets.map(a=>a.id===payload.asset_id?{...a,last_serviced:payload.service_date}:a));
+        const { error: lsErr } = await supabase.from("warranties").update({last_serviced:payload.service_date}).eq("id",payload.asset_id);
+        if (lsErr) lsNote = " — but the item's last-serviced date could not be updated";
+        else setAssets(prev => (prev||[]).map(a=>a.id===payload.asset_id?{...a,last_serviced:payload.service_date}:a));
 
         // Auto-create a Completed task for this service entry
         // Find the asset to get its category
@@ -18009,7 +18068,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
           console.error("Auto-task error:", taskError);
         }
 
-        toast("Service logged + task created ✓");
+        toast((taskError ? "Service logged ✓ — but its matching completed task could not be created" : "Service logged + task created ✓") + lsNote, (taskError || lsNote) ? "error" : undefined);
         if (logRows?.[0]?.id) await saveServiceFilesFor(logRows[0].id, []);
       } else { console.error("Service insert error:", error); toast("Error logging: "+error.message,"error"); discardUnsavedTaskFiles(filesData); }
     }
@@ -18027,10 +18086,11 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       const asset = gone && assets.find(a => a.id === gone.asset_id);
       if (asset && asset.last_serviced && String(asset.last_serviced).slice(0,10) === String(gone.service_date).slice(0,10)) {
         const latest = rest.filter(s => s.asset_id === asset.id).map(s => String(s.service_date).slice(0,10)).sort().pop() || null;
-        await supabase.from("warranties").update({last_serviced: latest}).eq("id", asset.id).eq("property_id", propertyId);
-        setAssets(prev => (prev||[]).map(a => a.id === asset.id ? {...a, last_serviced: latest} : a));
+        const { error: lsErr } = await supabase.from("warranties").update({last_serviced: latest}).eq("id", asset.id).eq("property_id", propertyId);
+        if (lsErr) toast("Service log deleted — but the item's last-serviced date could not be updated","error");
+        else setAssets(prev => (prev||[]).map(a => a.id === asset.id ? {...a, last_serviced: latest} : a));
       }
-    }
+    } else toast("Couldn't delete the service entry. Check your connection and try again.","error");
     setServiceConfirm(null);
   };
 
@@ -19573,8 +19633,9 @@ async function fcPostDue({ userId, propertyId, profile, expenses = [], today = l
   ]);
   if (probe[0].error || probe[1].error) return { ready: false, added: [], rows: [] };   // database update not run yet
   const { data: costs, error } = await supabase.from("fixed_costs").select("*").eq("property_id", propertyId);
-  if (error) return { ready: true, added: [], rows: [], error };
+  if (error) return { ready: true, added: [], rows: [], error, failed: ["your fixed costs"] };
   const { rows, overrides, realCosts } = fcBuildRows({ costs: costs || [], profile });
+  const failed = [];   // v495: costs whose payments or progress could not be saved this run (shown on the Fixed costs tab)
   const lastByRef = {}, lastByKind = {};
   expenses.forEach(e => { if (!e.fixed_ref) return; const d = String(e.date || "").slice(0, 10); lastByRef[e.fixed_ref] = fcMaxIso(lastByRef[e.fixed_ref], d); if (e.fixed_ref.includes(":fc:")) { const k = e.fixed_ref.split(":")[0]; lastByKind[k] = fcMaxIso(lastByKind[k], d); } });
   const monthStart = today.slice(0, 8) + "01";
@@ -19605,21 +19666,25 @@ async function fcPostDue({ userId, propertyId, profile, expenses = [], today = l
     if (dates.length) {
       const payload = dates.map(d => ({ user_id: userId, property_id: propertyId, description: r.name || fcKindOf(r).label, amount: fcR2(Number(r.amount)), date: d, category: FC_EXP_CAT[r.kind] || "Other", vendor: r.provider || null, notes: FC_AUTO_NOTE, fixed_ref: ref, fixed_period: d.slice(0, 7) }));
       const res = await supabase.from("expenses").upsert(payload, { onConflict: "property_id,fixed_ref,fixed_period", ignoreDuplicates: true }).select();
-      if (res.error) { console.error("Fixed cost posting error:", res.error.message); continue; }
+      if (res.error) { console.error("Fixed cost posting error:", res.error.message); failed.push(r.name || fcKindOf(r).label); continue; }
       inserted = res.data || [];
       added.push(...inserted);
     }
     const through = dates.length ? dates[dates.length - 1] : null;
     // Remember where this cost is up to (and, for a cost read from elsewhere, when it started).
     if (!r.ref) {
-      if (through && through !== r.posted_through) await supabase.from("fixed_costs").update({ posted_through: through }).eq("id", r.id);
+      if (through && through !== r.posted_through) {
+        const { error: ptErr } = await supabase.from("fixed_costs").update({ posted_through: through }).eq("id", r.id);
+        if (ptErr) { console.error("Fixed cost progress error:", ptErr.message); failed.push(r.name || fcKindOf(r).label); }
+      }
     } else if (!state || through || !state.started_on) {
       // The first time, `after` may come from a typed cost of the same kind: save it, so later runs never go back over those months.
       const keep = through || (!state || !state.started_on ? after : null);
-      await supabase.from("fixed_costs").upsert([{ user_id: userId, property_id: propertyId, source_ref: r.ref, kind: r.kind, name: r.name, amount: 0, frequency: "yearly", in_escrow: !!r.in_escrow, started_on: start, ...(keep ? { posted_through: keep } : {}) }], { onConflict: "property_id,source_ref" });
+      const { error: stErr } = await supabase.from("fixed_costs").upsert([{ user_id: userId, property_id: propertyId, source_ref: r.ref, kind: r.kind, name: r.name, amount: 0, frequency: "yearly", in_escrow: !!r.in_escrow, started_on: start, ...(keep ? { posted_through: keep } : {}) }], { onConflict: "property_id,source_ref" });
+      if (stErr) { console.error("Fixed cost progress error:", stErr.message); failed.push(r.name || fcKindOf(r).label); }
     }
   }
-  return { ready: true, added, rows, overrides };
+  return { ready: true, added, rows, overrides, failed: [...new Set(failed)] };
 }
 // Hand-logged expenses that look like the same payment as a fixed cost (same amount within 2% and a matching name,
 // company or category, in the last 12 months). Shown on the cost so the person can stop one of them.
@@ -19646,6 +19711,15 @@ function fcCheckIns(rows, today = localISO()) {
   auto.filter(r => r.frequency === "yearly" && !r.in_escrow && !String(r.next_due || "").trim() && r.kind !== "property_tax").forEach(r => out.push({ key: `due-${fcRefOf(r)}`, title: `When is ${r.name} due?`, text: "Add its due date and Steadwell adds the payment to your spending when it comes due.", action: r.linked === "insurance" ? "insurance" : "fixed" }));
   if (tax && !tax.in_escrow && !String(tax.next_due || "").trim()) out.push({ key: "due-property_tax", title: "Add your property tax bill", text: "With the bill's amount and due date, Steadwell adds the payment to your spending when it comes due.", action: "tax" });
   return out;
+}
+function FcFailedNote({ failed = [], onRetry }) {
+  if (!failed.length) return null;
+  return (
+    <div role="alert" data-testid="fc-failed" style={{ display: "flex", alignItems: "center", gap: ".75rem", flexWrap: "wrap", marginBottom: ".9rem", padding: ".75rem .9rem", borderRadius: 10, background: "#FBEAE5", border: "1px solid #EBC3B6", color: "#7A2E19", fontSize: ".86rem", lineHeight: 1.45 }}>
+      <span style={{ flex: "1 1 240px" }}>Payments for {fcJoin(failed)} couldn't be added to your spending just now. Nothing was added twice.</span>
+      {onRetry && <button type="button" className="btn btn-ghost btn-sm" style={{ background: "#fff" }} onClick={() => onRetry()}>Try again</button>}
+    </div>
+  );
 }
 function FcCheckInCards({ items, propertyId, onAction }) {
   const KEY = `sw_fc_ci_${propertyId}`;
@@ -20148,7 +20222,7 @@ function TaxScreen({ bills, costs, history, planData, onUpgrade, onBack, onAdd, 
 }
 
 // ── The Fixed costs tab ──────────────────────────────────────────────────────
-function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilities, bills, expenses, setExpenses, serviceLogs = [], yr, onOpenUtilities, pendingAdd, onPendingAddHandled, profile, onOpenInsurance, onOpenProfile, fcReady = false, onCostsChanged }) {
+function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilities, bills, expenses, setExpenses, serviceLogs = [], yr, onOpenUtilities, pendingAdd, onPendingAddHandled, profile, onOpenInsurance, onOpenProfile, fcReady = false, fcFailed = [], onCostsChanged }) {
   const [costs, setCosts] = useState([]);
   const [taxBills, setTaxBills] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -20435,6 +20509,7 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
   };
   return (
     <div className="ut-wrap">
+      {fcReady && <FcFailedNote failed={fcFailed} onRetry={onCostsChanged} />}
       {fcReady && <FcCheckInCards items={fcCheckIns(rows, today)} propertyId={propertyId} onAction={a => { if (a === "tax") { latestTax ? setScreen("tax") : openTax(null); } else if (a === "insurance") onOpenInsurance?.(); }} />}
       <div className="ut-sum" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: ".75rem", flexWrap: "wrap" }}>
         <div style={{ minWidth: 0, flex: "1 1 18rem" }}>
@@ -22061,7 +22136,7 @@ function YearShareModal({ summary: s, onBack, onClose, toast }) {
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance, fcReady=false, fcRows=[], onFixedCostsChanged }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [modal, setModal] = useState(false);
@@ -22099,14 +22174,19 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const [activeUtil, setActiveUtil] = useState(null);
   const [fcPending, setFcPending] = useState(null); // "cost" | "tax" — asks the Fixed costs tab to open an add form
 
-  // Load projects, utilities, bills — scoped to current property
+  // Load projects, utilities, bills — scoped to current property. A failed read shows a bar with Try again (v495).
+  const [moneyLoadErr, setMoneyLoadErr] = useState([]);
+  const [moneyReload, setMoneyReload] = useState(0);
+  const markMoneyLoad = (what, failed) => setMoneyLoadErr(prev => failed ? (prev.includes(what) ? prev : [...prev, what]) : prev.filter(x => x !== what));
   useEffect(() => {
     if(!userId || !propertyId) return;
     supabase.from("projects").select("*").eq("property_id", propertyId)
-      .then(({data, error}) => { if(error) console.error("Projects load error:", error.message, error.code); if(data) setProjects(data); });
+      .then(({data, error}) => { if(error) console.error("Projects load error:", error.message, error.code); markMoneyLoad("projects", !!error); if(data) setProjects(data); }, () => markMoneyLoad("projects", true));
     supabase.from("utilities").select("*").eq("property_id", propertyId)
       .then(({data, error}) => {
         if(error) console.error("Utilities load error:", error.message, error.code);
+        markMoneyLoad("utilities", !!error);
+        if (error) return;
         if(data) {
           setUtilities(data);
           // Load bills only for utilities belonging to this property
@@ -22115,14 +22195,16 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
             supabase.from("utility_bills").select("*").in("utility_id", utilIds).order("bill_date", {ascending:false})
               .then(({data: billData, error: billError}) => {
                 if(billError) console.error("Utility bills load error:", billError.message);
+                markMoneyLoad("utility bills", !!billError);
                 if(billData) setBills(billData);
-              });
+              }, () => markMoneyLoad("utility bills", true));
           } else {
             setBills([]);
+            markMoneyLoad("utility bills", false);
           }
         }
-      });
-  }, [userId, propertyId]);
+      }, () => markMoneyLoad("utilities", true));
+  }, [userId, propertyId, moneyReload]);
 
   // ── Expense CRUD
   const EXPENSE_FIELDS = ["description","amount","date","category","vendor","notes","project_id","file_url","file_type"];
@@ -22183,7 +22265,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       setExpenses(expenses.filter(e=>e.id!==confirm)); toast("Expense deleted","error");
       // free the storage the receipt was using
       if (gonePath) supabase.storage.from("expense-files").remove([gonePath]).then(notifyStorageChanged, () => {});
-    }
+    } else toast("Couldn't delete this expense. Check your connection and try again.","error");
     setConfirm(null);
   };
 
@@ -22223,7 +22305,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       setProjects(projects.filter(p=>p.id!==projectConfirm)); toast("Project deleted","error");
       // free the storage the project photos were using
       if (gonePaths.length) supabase.storage.from("expense-files").remove(gonePaths).then(notifyStorageChanged, () => {});
-    }
+    } else toast("Couldn't delete this project. Check your connection and try again.","error");
     setProjectConfirm(null);
   };
 
@@ -22251,7 +22333,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       setUtilities(utilities.filter(u=>u.id!==utilConfirm));
       setBills(bills.filter(b=>b.utility_id!==utilConfirm));
       toast("Utility deleted","error");
-    }
+    } else toast("Couldn't delete this utility. Check your connection and try again.","error");
     setUtilConfirm(null);
   };
 
@@ -22316,6 +22398,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const confirmDelBill = async () => {
     const {error} = await supabase.from("utility_bills").delete().eq("id",billConfirm);
     if(!error) { setBills(bills.filter(b=>b.id!==billConfirm)); toast("Bill deleted","error"); }
+    else toast("Couldn't delete this bill. Check your connection and try again.","error");
     setBillConfirm(null);
   };
 
@@ -22572,6 +22655,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
 
   return (
     <div className="money-root">
+      <LoadErrorBar what={moneyLoadErr} onRetry={() => setMoneyReload(n => n + 1)}/>
       {/* ── Page header — add button changes per view ── */}
       <div className="money-hdr" style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:".85rem 1rem .5rem"}}>
         <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.9rem",fontWeight:500,letterSpacing:"-.5px"}}>Money</span>
@@ -22608,6 +22692,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       ══════════════════════════════════════════════════════════════ */}
       {view==="expenses" && (
         <div>
+          {fcReady && fcFailed.length > 0 && <div style={{margin:"0 1rem"}}><FcFailedNote failed={fcFailed} onRetry={onFixedCostsChanged}/></div>}
           {fcReady && fcRows.length > 0 && (
             <div style={{margin:"0 1rem"}}>
               <FcCheckInCards items={fcCheckIns(fcRows)} propertyId={propertyId} onAction={a => { if (a === "insurance") onOpenInsurance?.(); else { if (a === "tax") setFcPending("tax"); setView("fixed"); } }} />
@@ -23291,7 +23376,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         <FixedCostsView
           userId={userId} propertyId={propertyId} planData={planData} onUpgrade={onUpgrade} toast={toast}
           utilities={utilities} bills={bills} expenses={expenses} setExpenses={setExpenses} serviceLogs={serviceLogs} yr={yr}
-          fcReady={fcReady} onCostsChanged={onFixedCostsChanged}
+          fcReady={fcReady} fcFailed={fcFailed} onCostsChanged={onFixedCostsChanged}
           onOpenUtilities={()=>setView("utilities")}
           pendingAdd={fcPending} onPendingAddHandled={()=>setFcPending(null)}
           profile={profile} onOpenInsurance={onOpenInsurance} onOpenProfile={()=>onNavigate?.("profile")}
@@ -23597,7 +23682,7 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
     </div>
   );
 }
-function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, planData, onUpgrade, onBack, onImportInspection, reloadKey=0, propertyId, homes=[] }) {
+function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, planData, onUpgrade, onBack, onImportInspection, reloadKey=0, propertyId, homes=[], toast }) {
   const [documents, setDocuments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(false);
@@ -23675,16 +23760,20 @@ function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, p
     setModal(false);
   };
 
+  // The row goes first; the stored file is only removed once the row is gone, so a failed delete never leaves a document without its file.
   const confirmDel = async () => {
     const doc = documents.find(d=>d.id===confirm);
-    if (doc?.file_url) {
-      const path = storagePathFromUrl(doc.file_url);
-      if (path) await supabase.storage.from("expense-files").remove([path]);
-    }
-    await supabase.from("home_documents").delete().eq("id",confirm);
-    setDocuments(documents.filter(d=>d.id!==confirm));
+    const { data: goneRows, error } = await supabase.from("home_documents").delete().eq("id",confirm).select("id");
     setConfirm(null);
+    if (error || (Array.isArray(goneRows) && !goneRows.length)) {
+      toast?.("Couldn't delete this document. Check your connection and try again.","error");
+      return;
+    }
+    setDocuments(prev => prev.filter(d=>d.id!==doc?.id));
+    const path = doc?.file_url ? storagePathFromUrl(doc.file_url) : null;
+    if (path) { try { await supabase.storage.from("expense-files").remove([path]); } catch { /* best effort */ } }
     notifyStorageChanged();
+    toast?.("Document deleted","error");
   };
 
   const toggleExpanded = (id) => setExpanded(e=>({...e,[id]:!e[id]}));
@@ -24556,9 +24645,12 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
   };
 
   const confirmDel = async () => {
-    await supabase.from("contractors").delete().eq("id",confirm).eq("user_id",userId);
-    setContractors(contractors.filter(c=>c.id!==confirm));
-    setConfirm(null); setSelected(null);
+    const goneId = confirm;
+    const { data: goneRows, error } = await supabase.from("contractors").delete().eq("id",goneId).eq("user_id",userId).select("id");
+    setConfirm(null);
+    if (error || (Array.isArray(goneRows) && !goneRows.length)) { toast("Couldn't remove this contractor. Check your connection and try again.","error"); return; }
+    setContractors(prev => prev.filter(c=>c.id!==goneId));
+    setSelected(null);
     toast("Contractor removed","error");
   };
 
@@ -26091,6 +26183,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   const deletePolicy    = async (i) => {
     const updated = additionalPolicies.filter((_,idx) => idx!==i);
     if (await saveAdditionalPolicies(updated)) toast("Policy removed","error");
+    else toast("Couldn't remove this policy. Check your connection and try again.","error");
   };
 
   // Add claim entry
@@ -26103,7 +26196,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   };
   const deleteClaimEntry = async (id) => {
     const updated = claimLog.filter(e => e.id !== id);
-    await saveClaimLog(updated);
+    if (!(await saveClaimLog(updated))) toast("Couldn't delete this entry. Check your connection and try again.","error");
   };
 
   // Check-in photo upload
@@ -26136,9 +26229,10 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
     const { data: urlData } = supabase.storage.from("expense-files").getPublicUrl(path);
     const url = urlData.publicUrl + "?t=" + Date.now();
     const updated = { ...checkinData, [checkinKey]: { ...thisYearCheckin, [taskKey]: { url, taken_at: new Date().toISOString() } } };
-    await saveCheckinData(updated);
+    const ok = await saveCheckinData(updated);
     setCheckinUploading(u => ({...u, [taskKey]:false}));
-    toast("Photo saved ✓");
+    if (ok) toast("Photo saved ✓");
+    else toast("The photo uploaded but couldn't be added to your check-in. Try again.","error");
   };
 
   // Asset completeness scoring for check-in
@@ -30212,6 +30306,8 @@ export default function App() {
   const [showAddProperty, setShowAddProperty] = useState(false);
   const [serviceLogs, setServiceLogs] = useState([]);
   const [dataLoading, setDataLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState([]);           // v495: which parts of the home's data failed to load
+  const [loadRetrying, setLoadRetrying] = useState(false);
   const { toasts, show: toast, dismiss: dismissToast } = useToast();
 
   // ── Global toast event bus — lets deeply nested components without a toast prop
@@ -30482,6 +30578,7 @@ export default function App() {
       if(e.data) setExpenses(e.data);
       if(sl.data) setServiceLogs(sl.data);
       if(c.data) setContractors(c.data);
+      setLoadErr(loadFailures({ t, w, e, sl, c }));
       loadAssessments(activePid);
       setDataLoading(false);
     }
@@ -30630,16 +30727,21 @@ export default function App() {
         fcRun.current.again = false;
         const res = await fcPostDue({ userId: uid0, propertyId: pid, profile, expenses: expensesRef.current });
         if (res.added && res.added.length) setExpenses(prev => { const have = new Set(prev.map(e => e.id)); return [...res.added.filter(e => !have.has(e.id)), ...prev]; });
-        setFcInfo({ ready: !!res.ready, rows: res.rows || [] });
+        setFcInfo({ ready: !!res.ready, rows: res.rows || [], failed: res.failed || [] });
         if (res.added && res.added.length) expensesRef.current = [...res.added, ...expensesRef.current];
       } while (fcRun.current.again);
-    } catch (err) { console.error("Fixed cost posting failed:", err && err.message); }
+    } catch (err) { console.error("Fixed cost posting failed:", err && err.message); setFcInfo(prev => ({ ...prev, failed: ["your fixed costs"] })); }
     finally { fcRun.current = null; }
   }, [session?.user?.id, activePropertyId, profile, dataLoading]);
   useEffect(() => { setFcInfo({ ready: false, rows: [] }); }, [activePropertyId]);
   useEffect(() => { runFixedPosting(); }, [session?.user?.id, activePropertyId, dataLoading, fcProfileSig]);
 
   // ── Switch active property and reload all scoped data
+  const retryLoad = async () => {
+    if (!activePropertyId || loadRetrying) return;
+    setLoadRetrying(true);
+    try { await switchProperty(activePropertyId); } finally { setLoadRetrying(false); }
+  };
   const switchProperty = async (propertyId) => {
     const uid = session.user.id;
     setActivePropertyId(propertyId, uid);
@@ -30668,6 +30770,7 @@ export default function App() {
     setServiceLogs(sl.data || []);
     setProjects(proj.data || []);
     if (con.data) setContractors(con.data);
+    setLoadErr(loadFailures({ t, w, e, sl, c: con }));
     loadAssessments(propertyId);
     // Note: utilities and bills are managed inside Expenses component
     // and reload automatically via key={activePropertyId} remount
@@ -30978,7 +31081,7 @@ export default function App() {
             /* Documents Center */
             <div style={{display:"flex",flexDirection:"column",height:"100%",background:"var(--linen)"}}>
               <div style={{flex:1,overflow:"hidden",display:"flex",flexDirection:"column"}}>
-                <DocumentVault userId={uid} warranties={warranties} lightbox={docLightbox} setLightbox={setDocLightbox} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onBack={()=>setShowDocs(false)} onImportInspection={()=>setInspOpen(true)} reloadKey={docsVersion} propertyId={activePropertyId} homes={allProfiles}/>
+                <DocumentVault userId={uid} warranties={warranties} lightbox={docLightbox} setLightbox={setDocLightbox} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onBack={()=>setShowDocs(false)} onImportInspection={()=>setInspOpen(true)} reloadKey={docsVersion} propertyId={activePropertyId} homes={allProfiles} toast={toast}/>
               </div>
               {docLightbox && <Lightbox src={docLightbox} onClose={()=>setDocLightbox(null)}/>}
             </div>
@@ -31006,11 +31109,12 @@ export default function App() {
             </div>
           ) : (
             <>
+              <LoadErrorBar what={loadErr} onRetry={retryLoad} busy={loadRetrying}/>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
