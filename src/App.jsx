@@ -8208,7 +8208,7 @@ function AssetPicker({ assetId, assetName, onChange, assets=[] }) {
   );
 }
 // Photos and PDFs on a task: take a photo or choose files, several at a time. Nothing is attached to the task until it is saved.
-function TaskFilesEditor({ data, onChange, userId, planData }) {
+function TaskFilesEditor({ data, onChange, userId, planData, noun = "task", prefix = "task" }) {
   const dataRef = useRef(data);
   dataRef.current = data;
   const sessionAdded = useRef(new Set());
@@ -8235,7 +8235,7 @@ function TaskFilesEditor({ data, onChange, userId, planData }) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     const room = TASK_FILES_MAX - taskFileList(dataRef.current).length;
-    if (room <= 0) { setMsg(`Up to ${TASK_FILES_MAX} photos and files per task.`); return; }
+    if (room <= 0) { setMsg(`Up to ${TASK_FILES_MAX} photos and files per ${noun}.`); return; }
     const take = files.slice(0, room);
     setMsg(""); setBusy(true);
     const added = [];
@@ -8249,7 +8249,7 @@ function TaskFilesEditor({ data, onChange, userId, planData }) {
         if (file.size > maxMB * 1024 * 1024) throw new Error(`A file is over ${maxMB}MB on your plan.`);
         const blob = isImage ? await compressPhoto(file) : file;
         if (!(await storageHasRoom(blob.size))) throw new Error("Your storage is full. Delete files you no longer need or upgrade for more space.");
-        const path = `${userId}/task-${dataRef.current.id || "new"}-${Date.now()}-${i}.${isPdf ? "pdf" : "jpg"}`;
+        const path = `${userId}/${prefix}-${dataRef.current.id || "new"}-${Date.now()}-${i}.${isPdf ? "pdf" : "jpg"}`;
         const { error: upErr } = await supabase.storage.from("expense-files").upload(path, blob, { contentType: isPdf ? "application/pdf" : "image/jpeg" });
         if (upErr) throw new Error("Upload failed. Check your connection and try again.");
         notifyStorageChanged();
@@ -8261,8 +8261,8 @@ function TaskFilesEditor({ data, onChange, userId, planData }) {
     }
     setBusy(false);
     if (added.length) commit([...taskFileList(dataRef.current), ...added], null, added.map(x => x.url));
-    if (failure) setMsg(files.length > take.length ? `${failure} Up to ${TASK_FILES_MAX} per task.` : failure);
-    else if (files.length > take.length) setMsg(`Added ${take.length}. Up to ${TASK_FILES_MAX} per task.`);
+    if (failure) setMsg(files.length > take.length ? `${failure} Up to ${TASK_FILES_MAX} per ${noun}.` : failure);
+    else if (files.length > take.length) setMsg(`Added ${take.length}. Up to ${TASK_FILES_MAX} per ${noun}.`);
   };
 
   const removeOne = (item) => {
@@ -8302,7 +8302,7 @@ function TaskFilesEditor({ data, onChange, userId, planData }) {
         onChange={e => { const fl = e.target.files; addFiles(fl).finally(() => { try { e.target.value = ""; } catch { /* input already gone */ } }); }} />
       <input ref={fileRef} type="file" accept={IMAGE_ACCEPT + ",.pdf"} multiple style={{ display: "none" }}
         onChange={e => { const fl = e.target.files; addFiles(fl).finally(() => { try { e.target.value = ""; } catch { /* input already gone */ } }); }} />
-      <div style={{ fontSize: ".72rem", color: "#8A8178", marginTop: ".4rem" }}>{busy ? "Adding…" : `Up to ${TASK_FILES_MAX} per task. JPG, PNG, HEIC or PDF, up to ${maxMB}MB each.`}</div>
+      <div style={{ fontSize: ".72rem", color: "#8A8178", marginTop: ".4rem" }}>{busy ? "Adding…" : `Up to ${TASK_FILES_MAX} per ${noun}. JPG, PNG, HEIC or PDF, up to ${maxMB}MB each.`}</div>
       {msg && <div role="status" style={{ fontSize: ".78rem", color: "#B0432B", marginTop: ".3rem" }}>{msg}</div>}
     </div>
   );
@@ -11058,7 +11058,7 @@ function AssetForm({ data, onChange, userId, planData, onUpgrade, contractors=[]
   );
 }
 
-function ServiceLogForm({ data, onChange, planData, onUpgrade, contractors=[], userId }) {
+function ServiceLogForm({ data, onChange, planData, onUpgrade, contractors=[], userId, onDelete=null }) {
   const f = (k,v) => onChange({...data,[k]:v});
   return (
     <div>
@@ -11079,6 +11079,12 @@ function ServiceLogForm({ data, onChange, planData, onUpgrade, contractors=[], u
         <div className="field"><label>Cost ($)</label><input type="number" value={data.cost||""} onChange={e=>f("cost",e.target.value)} placeholder="0" /></div>
         <div className="field s2"><label>Contractor</label><ContractorPicker value={data.vendor||""} onChange={v=>f("vendor",v)} contractors={contractors} placeholder="Who did the work"/></div>
         <div className="field s2"><label>Notes</label><textarea value={data.notes||""} onChange={e=>f("notes",e.target.value)} placeholder="Technician, parts used, findings…" /></div>
+        {userId && <TaskFilesEditor data={data} onChange={onChange} userId={userId} planData={planData} noun="entry" prefix="service"/>}
+        {onDelete && (
+          <div className="field s2">
+            <button type="button" onClick={onDelete} style={{background:"none",border:"none",padding:0,color:"var(--red)",fontWeight:700,fontSize:".82rem",cursor:"pointer",fontFamily:"inherit",textAlign:"left"}}>Delete this entry</button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -15625,6 +15631,7 @@ async function writeTaskWithFallback(payload, run) {
 }
 // ─── TASK PHOTOS AND FILES ────────────────────────────────────────────────────
 // A task keeps up to TASK_FILES_MAX photos and PDFs in tasks.attachments, a list of {url, name, kind, size}.
+// A service history entry keeps them the same way in asset_service_log.attachments (same editor, same save step).
 // They are saved in a second step after the task itself, so a database that does not have the column yet still saves the task.
 const TASK_FILES_MAX = 8;
 const taskFileList = (d) => Array.isArray(d?.attachments) ? d.attachments.filter(x => x && typeof x.url === "string" && x.url) : [];
@@ -15635,12 +15642,12 @@ function removeStoredFiles(urls) {
 // A task form was closed without saving: files added in that session were never attached to anything.
 function discardUnsavedTaskFiles(d) { removeStoredFiles(d?._addedFiles); }
 // Writes the file list for a task that was just saved. Returns { ok, saved, list }.
-async function saveTaskFiles(taskId, propertyId, data, originalList) {
+async function saveTaskFiles(taskId, propertyId, data, originalList, table = "tasks") {
   const list = taskFileList(data);
   const removed = data?._removedFiles || [];
   const same = JSON.stringify((originalList || []).map(x => x.url)) === JSON.stringify(list.map(x => x.url));
   if (same && !removed.length) return { ok: true, saved: false, list };
-  const { error } = await supabase.from("tasks").update({ attachments: list.length ? list : null }).eq("id", taskId).eq("property_id", propertyId);
+  const { error } = await supabase.from(table).update({ attachments: list.length ? list : null }).eq("id", taskId).eq("property_id", propertyId);
   if (error) { removeStoredFiles(data?._addedFiles); return { ok: false, saved: false, list }; }
   removeStoredFiles(removed);
   return { ok: true, saved: true, list };
@@ -17814,10 +17821,12 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   const confirmDel = async () => {
     const id = retireConfirm || confirm;
     const gonePath = storagePathFromUrl(assets.find(a => a.id === id)?.asset_photo_url);
+    const goneLogFiles = (serviceLogs || []).filter(l => l.asset_id === id).flatMap(l => taskFileList(l)).map(x => x.url);
     const { error } = await supabase.from("warranties").delete().eq("id", id);
     if (!error) {
       // free the storage the item photo was using
       if (gonePath) supabase.storage.from("expense-files").remove([gonePath]).then(notifyStorageChanged, () => {});
+      removeStoredFiles(goneLogFiles);   // photos and files on its service entries go with them
       setAssets(assets.filter(a => a.id !== id));
       toast("Asset permanently deleted","error");
       setSelectedAsset(null);
@@ -17855,14 +17864,23 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       notes:        serviceEditData.notes||"",
       vendor:       serviceEditData.vendor||"",
     };
+    // Photos and files are saved in a second step after the entry, so a database without the column still saves the entry.
+    const filesData = serviceEditData;
+    const saveServiceFilesFor = async (logId, original) => {
+      const r = await saveTaskFiles(logId, propertyId, filesData, original, "asset_service_log");
+      if (r.ok && r.saved) setServiceLogs(prev => (prev || []).map(l => l.id === logId ? { ...l, attachments: r.list.length ? r.list : null } : l));
+      if (!r.ok) toast("The entry was saved, but its photos and files could not be saved yet.", "error");
+    };
     if(serviceEditId) {
+      const origFiles = taskFileList((serviceLogs || []).find(l => l.id === serviceEditId));
       const {error} = await supabase.from("asset_service_log").update(payload).eq("id",serviceEditId);
       if(!error) {
         await reloadServiceLogs();
         await supabase.from("warranties").update({last_serviced:payload.service_date}).eq("id",payload.asset_id);
         setAssets(assets.map(a=>a.id===payload.asset_id?{...a,last_serviced:payload.service_date}:a));
         toast("Service log updated ✓");
-      } else { console.error("Service update error:", error); toast("Error saving: "+error.message,"error"); }
+        await saveServiceFilesFor(serviceEditId, origFiles);
+      } else { console.error("Service update error:", error); toast("Error saving: "+error.message,"error"); discardUnsavedTaskFiles(filesData); }
     } else {
       const {data: logRows, error} = await supabase.from("asset_service_log").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
       if(!error) {
@@ -17900,14 +17918,27 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         }
 
         toast("Service logged + task created ✓");
-      } else { console.error("Service insert error:", error); toast("Error logging: "+error.message,"error"); }
+        if (logRows?.[0]?.id) await saveServiceFilesFor(logRows[0].id, []);
+      } else { console.error("Service insert error:", error); toast("Error logging: "+error.message,"error"); discardUnsavedTaskFiles(filesData); }
     }
     setServiceModal(false);
   };
 
   const confirmDelService = async () => {
-    const {error} = await supabase.from("asset_service_log").delete().eq("id",serviceConfirm);
-    if(!error) { setServiceLogs(serviceLogs.filter(s=>s.id!==serviceConfirm)); toast("Service log deleted","error"); }
+    const gone = serviceLogs.find(s=>s.id===serviceConfirm);
+    const goneFiles = taskFileList(gone).map(x => x.url);
+    const {error} = await supabase.from("asset_service_log").delete().eq("id",serviceConfirm).eq("property_id",propertyId);
+    if(!error) {
+      const rest = serviceLogs.filter(s=>s.id!==serviceConfirm);
+      setServiceLogs(rest); toast("Service log deleted","error"); removeStoredFiles(goneFiles);
+      // If the asset's last-serviced date was this entry's date, fall back to the newest remaining entry (or empty).
+      const asset = gone && assets.find(a => a.id === gone.asset_id);
+      if (asset && asset.last_serviced && String(asset.last_serviced).slice(0,10) === String(gone.service_date).slice(0,10)) {
+        const latest = rest.filter(s => s.asset_id === asset.id).map(s => String(s.service_date).slice(0,10)).sort().pop() || null;
+        await supabase.from("warranties").update({last_serviced: latest}).eq("id", asset.id).eq("property_id", propertyId);
+        setAssets(prev => (prev||[]).map(a => a.id === asset.id ? {...a, last_serviced: latest} : a));
+      }
+    }
     setServiceConfirm(null);
   };
 
@@ -18487,7 +18518,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
                     <button type="button" key={s.id} className="ad-row" onClick={()=>openEditService(s)}>
                       <span className="ad-row-main">
                         <span className="ad-row-t">{s.description}</span>
-                        <span className="ad-row-s">{fmtD(s.service_date)}{s.vendor ? `, ${s.vendor}` : ""}{s.task_id ? " · from a task" : ""}</span>
+                        <span className="ad-row-s">{fmtD(s.service_date)}{s.vendor ? `, ${s.vendor}` : ""}{s.task_id ? " · from a task" : ""}{taskFileList(s).length ? ` · ${taskFileList(s).length} file${taskFileList(s).length===1?"":"s"}` : ""}</span>
                       </span>
                       <span className="ad-row-r" style={{color:s.cost>0?"var(--dark)":"#B5ADA5"}}>{s.cost>0?fmt$(s.cost):"—"}</span>
                     </button>
@@ -18658,7 +18689,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
             onCancel={()=>setRetireConfirm(null)}
           />
         )}
-        {serviceModal && <Modal title={serviceEditId?"Edit Service Log":"Log Service"} onClose={()=>setServiceModal(false)} onSave={saveService}><ServiceLogForm data={serviceEditData} onChange={setServiceEditData} planData={planData} onUpgrade={onUpgrade} userId={userId} contractors={contractors}/></Modal>}
+        {serviceModal && <Modal title={serviceEditId?"Edit Service Log":"Log Service"} onClose={()=>{discardUnsavedTaskFiles(serviceEditData);setServiceModal(false);}} onSave={saveService}><ServiceLogForm data={serviceEditData} onChange={setServiceEditData} planData={planData} onUpgrade={onUpgrade} userId={userId} contractors={contractors} onDelete={serviceEditId ? () => { discardUnsavedTaskFiles(serviceEditData); setServiceModal(false); setServiceConfirm(serviceEditId); } : null}/></Modal>}
         {serviceConfirm && <Confirm message="This service log entry will be permanently deleted." onConfirm={confirmDelService} onCancel={()=>setServiceConfirm(null)}/>}
         {lightbox && <Lightbox src={lightbox} onClose={()=>setLightbox(null)}/>}
         {assessOpen && (
@@ -19059,7 +19090,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
           onCancel={()=>setRetireConfirm(null)}
         />
       )}
-      {serviceModal && <Modal title={serviceEditId?"Edit Service Log":"Log Service"} onClose={()=>setServiceModal(false)} onSave={saveService}><ServiceLogForm data={serviceEditData} onChange={setServiceEditData} planData={planData} onUpgrade={onUpgrade} userId={userId} contractors={contractors}/></Modal>}
+      {serviceModal && <Modal title={serviceEditId?"Edit Service Log":"Log Service"} onClose={()=>{discardUnsavedTaskFiles(serviceEditData);setServiceModal(false);}} onSave={saveService}><ServiceLogForm data={serviceEditData} onChange={setServiceEditData} planData={planData} onUpgrade={onUpgrade} userId={userId} contractors={contractors} onDelete={serviceEditId ? () => { discardUnsavedTaskFiles(serviceEditData); setServiceModal(false); setServiceConfirm(serviceEditId); } : null}/></Modal>}
       {serviceConfirm && <Confirm message="This service log entry will be permanently deleted." onConfirm={confirmDelService} onCancel={()=>setServiceConfirm(null)}/>}
       {warrantyModal && <Modal title={warrantyEditId?"Edit Warranty":"Track a Warranty"} onClose={()=>setWarrantyModal(false)} onSave={saveWarranty}><WarrantyOnlyForm data={warrantyData} onChange={setWarrantyData} userId={userId} planData={planData} onUpgrade={onUpgrade} assets={assets}/></Modal>}
       {lightbox && <Lightbox src={lightbox} onClose={()=>setLightbox(null)}/>}
