@@ -1899,6 +1899,8 @@ body{background:var(--cream);font-family:'Hanken Grotesk',sans-serif;color:var(-
 @media(min-width:640px){.overlay,.modal-overlay{align-items:center;padding:1rem}}
 .modal{background:var(--white);border-radius:24px 24px 0 0;width:100%;max-width:100%;max-height:92vh;overflow-y:auto;box-shadow:0 -12px 50px rgba(38,33,28,.25);display:flex;flex-direction:column}
 @media(min-width:640px){.modal{border-radius:22px;max-width:560px;box-shadow:var(--shadow-lg)}}
+.yir-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem}.yir-two{display:grid;grid-template-columns:1fr;gap:.8rem}
+@media(min-width:640px){.modal.yir-modal{max-width:760px}.yir-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}.yir-two{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .modal-handle{width:40px;height:4px;border-radius:2px;background:var(--stone);margin:.65rem auto .2rem;flex-shrink:0}
 .modal-hdr,.modal-header{padding:.9rem 1.4rem .7rem;border-bottom:1px solid var(--stone);display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
 .modal-title{font-family:'Fraunces',serif;font-size:1.1rem;font-weight:600;color:var(--dark)}
@@ -21107,14 +21109,43 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
 }
 
 // ─── YEAR IN REVIEW ───────────────────────────────────────────────────────────
-// A one-year look at the home's spending, service and tasks, with a spreadsheet and a printable version.
+// A one-year look at the home's spending, service and tasks: the review window, a spreadsheet,
+// a printable page, and share images (story slides and a summary tile) drawn on a canvas.
 // Everything is read from what the Money tab already has; nothing is stored or changed.
 const yirType = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.project_id ? "project" : "expense";
 const YIR_TYPE_LABEL = { expense:"Expense", project:"Project", service:"Service", bill:"Bill" };
 const yirYear = d => String(d || "").slice(0, 4);
 const yirCat = e => e.category || (e.project_id ? "Projects" : e._isBill ? "Utilities" : "Uncategorized");
 const yirNote = n => String(n || "").replace(/^Task #\S+ \(completed\)/, "From a completed task");
-function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [] }) {
+const YIR_MONTHS_SHORT = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const YIR_CAT_COLORS = ["#3A7AAF","#234A3D","#7FA088","#C16140","#B8861E","#8C8378","#BFB5A8"];
+// The Steadwell mark, exactly as the app header and the site nav draw it.
+const SW_MARK = [
+  { d: "M15 33 L15 21 L24 13 L33 21 L33 33", w: 2.6 },
+  { d: "M21 34 L21 27.5 A3 3 0 0 1 27 27.5 L27 34", w: 2.3 },
+  { d: "M11 34.5 L37 34.5", w: 2.8 },
+];
+function SwMark({ size = 24, stroke = "#F4EDDF", dot = "#D2876A" }) {
+  return (
+    <svg viewBox="0 0 48 48" width={size} height={size} fill="none" aria-hidden="true" style={{ display: "block" }}>
+      {SW_MARK.map(p => <path key={p.d} d={p.d} stroke={stroke} strokeWidth={p.w} strokeLinecap="round" strokeLinejoin="round" />)}
+      <circle cx="24" cy="18.3" r="1.5" fill={dot} />
+    </svg>
+  );
+}
+const swMarkSvg = (size, stroke, dot) => `<svg viewBox="0 0 48 48" width="${size}" height="${size}" fill="none" aria-hidden="true">${SW_MARK.map(p => `<path d="${p.d}" stroke="${stroke}" stroke-width="${p.w}" stroke-linecap="round" stroke-linejoin="round"/>`).join("")}<circle cx="24" cy="18.3" r="1.5" fill="${dot}"/></svg>`;
+
+// Homeowner types: picked only from data Steadwell already keeps, first rule that matches wins.
+const YIR_TYPES = {
+  diy:      { name: "The DIY Pro",       line: "Most of the work, done with our own hands.",                       accent: "#C16140" },
+  upgrader: { name: "The Upgrader",      line: "This was the year we made the place better, not just kept it running.", accent: "#7A5C3E" },
+  fixer:    { name: "The Fixer",         line: "When something needed a pro, we called one and got it handled.",  accent: "#B8861E" },
+  planner:  { name: "The Planner",       line: "Next year is already on the calendar. Nothing sneaks up on us.",   accent: "#3A7AAF" },
+  records:  { name: "The Record Keeper", line: "Every receipt and warranty, right where we can find it.",           accent: "#4F7A68" },
+  steady:   { name: "The Steady Keeper", line: "A little care, all year long. That is how a home lasts.",          accent: "#2E5A4A" },
+};
+
+function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [], assets = [] }) {
   const y = String(year);
   const sum = l => l.reduce((t, e) => t + Number(e.amount || 0), 0);
   const inYear = items.filter(e => yirYear(e.date) === y);
@@ -21125,21 +21156,70 @@ function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [] }) {
   const catMap = {};
   inYear.forEach(e => { const c = yirCat(e); (catMap[c] = catMap[c] || { total: 0, count: 0 }); catMap[c].total += Number(e.amount || 0); catMap[c].count++; });
   const cats = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([name, v]) => ({ name, ...v, share: total > 0 ? Math.round(v.total / total * 100) : 0 }));
-  const months = Array.from({ length: 12 }, (_, i) => sum(inYear.filter(e => String(e.date).slice(5, 7) === String(i + 1).padStart(2, "0"))));
+  const monthOf = (list, i) => sum(list.filter(e => String(e.date).slice(5, 7) === String(i + 1).padStart(2, "0")));
+  const months = Array.from({ length: 12 }, (_, i) => monthOf(inYear, i));
+  const prevMonths = Array.from({ length: 12 }, (_, i) => monthOf(prev, i));
   const top = Math.max(0, ...months);
   const busiest = top > 0 ? months.indexOf(top) : -1;
+  const spent = months.map((v, i) => [v, i]).filter(([v]) => v > 0);
+  const quietest = spent.length > 1 ? spent.sort((a, b) => a[0] - b[0])[0][1] : -1;
+  // the biggest single cost in the busiest month, when it explains the month
+  const busiestItem = busiest < 0 ? null : [...inYear].filter(e => Number(String(e.date).slice(5, 7)) === busiest + 1).sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0))[0] || null;
   const biggest = [...inYear].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 5);
   const visits = serviceLogs.filter(l => yirYear(l.service_date) === y);
-  const utilMap = {};
-  inYear.filter(e => e._isBill).forEach(e => { const k = e._utype || "other"; utilMap[k] = (utilMap[k] || 0) + Number(e.amount || 0); });
+  const assetName = id => (assets.find(a => a.id === id) || {}).item || "";
+  const careMap = {};
+  visits.forEach(l => { const k = l.asset_id || "_none"; (careMap[k] = careMap[k] || { id: k, name: l.asset_id ? (assetName(l.asset_id) || "An item") : "Not linked to an item", visits: 0, cost: 0, last: "" }); careMap[k].visits++; careMap[k].cost += Number(l.cost || 0); if (String(l.service_date) > careMap[k].last) careMap[k].last = String(l.service_date).slice(0, 10); });
+  const care = Object.values(careMap).sort((a, b) => b.visits - a.visits || b.cost - a.cost);
+  const linkedCare = care.filter(c => c.id !== "_none");
+  const mvp = linkedCare[0] || null, runnerUp = linkedCare[1] || null;
+  const mvpMonths = mvp ? [...new Set(visits.filter(l => l.asset_id === mvp.id).map(l => Number(String(l.service_date).slice(5, 7)) - 1))].sort((a, b) => a - b) : [];
+  const utilMap = {}, utilMonths = {};
+  inYear.filter(e => e._isBill).forEach(e => { const k = e._utype || "other"; utilMap[k] = (utilMap[k] || 0) + Number(e.amount || 0); (utilMonths[k] = utilMonths[k] || new Set()).add(String(e.date).slice(0, 7)); });
+  const billMonths = new Set(inYear.filter(e => e._isBill).map(e => String(e.date).slice(0, 7))).size;
   const today = new Date().toISOString().slice(0, 10);
+  const listed = countableTasks(tasks);
+  const done = tasks.filter(t => t.status === "Completed" && yirYear(t.due_date) === y);
+  const isDiy = t => { const v = String(t.vendor || "").trim(); return !v || /\b(diy|myself|me|self)\b/i.test(v); };
+  const diy = done.filter(isDiy);
+  const diyCount = {};
+  diy.forEach(t => { const k = String(t.title || "").trim(); if (k) diyCount[k] = (diyCount[k] || 0) + 1; });
+  const topDiy = Object.entries(diyCount).sort((a, b) => b[1] - a[1])[0];
+  // care streak: longest run of consecutive months with at least one finished task
+  const doneMonths = new Set(done.map(t => Number(String(t.due_date).slice(5, 7)) - 1));
+  let streak = 0, run = 0;
+  for (let i = 0; i < 12; i++) { run = doneMonths.has(i) ? run + 1 : 0; streak = Math.max(streak, run); }
+  const activeMonths = new Set([...doneMonths, ...inYear.map(e => Number(String(e.date).slice(5, 7)) - 1), ...visits.map(l => Number(String(l.service_date).slice(5, 7)) - 1)]);
+  const fileCount = v => Array.isArray(v) ? v.length : 0;
+  const receipts = inYear.filter(e => e.file_url).length + done.reduce((n, t) => n + fileCount(t.attachments), 0) + visits.reduce((n, l) => n + fileCount(l.attachments), 0);
+  const schedules = new Set(tasks.filter(t => t.series_id && t.recur_mode === "fixed").map(t => t.series_id)).size;
+  const nextYearTasks = listed.filter(t => t.status !== "Completed" && Number(yirYear(t.due_date)) > Number(y)).length;
+  const serviceShare = total > 0 ? byType.service.total / total : 0, projectShare = total > 0 ? byType.project.total / total : 0;
+  const typeKey = done.length >= 5 && diy.length / done.length >= 0.6 ? "diy"
+    : projectShare >= 0.3 ? "upgrader"
+    : visits.length >= 6 || serviceShare >= 0.3 ? "fixer"
+    : schedules >= 2 || nextYearTasks >= 10 ? "planner"
+    : receipts >= 15 ? "records" : "steady";
+  const badges = [];
+  if (streak >= 3) badges.push({ n: String(streak), t: "month care streak", full: `${streak}-month care streak` });
+  if (activeMonths.size === 12) badges.push({ n: "12", t: "Every month logged", full: "Every month logged" });
+  else if (activeMonths.size >= 6) badges.push({ n: String(activeMonths.size), t: "months logged" });
+  if (linkedCare.length >= 2) badges.push({ n: String(linkedCare.length), t: "systems serviced" });
+  if (receipts >= 5) badges.push({ n: String(receipts), t: "receipts saved" });
+  if (schedules >= 1) badges.push({ n: String(schedules), t: schedules === 1 ? "repeating schedule" : "repeating schedules" });
+  const curYear = Number(y) === new Date().getFullYear();
   return {
     year: y, total, prevTotal, trend: prevTotal > 0 ? Math.round((total - prevTotal) / prevTotal * 100) : null,
-    count: inYear.length, byType, cats, months, busiest, avgMonth: total / (Number(y) === new Date().getFullYear() ? new Date().getMonth() + 1 : 12), biggest,
-    visits: visits.length, assetsServiced: new Set(visits.map(l => l.asset_id).filter(Boolean)).size,
-    tasksDone: tasks.filter(t => t.status === "Completed" && yirYear(t.due_date) === y).length,
-    tasksStillOpen: countableTasks(tasks).filter(t => t.status !== "Completed" && yirYear(t.due_date) === y && String(t.due_date).slice(0, 10) < today).length,
-    utilities: Object.entries(utilMap).sort((a, b) => b[1] - a[1]).map(([type, amount]) => ({ type, amount })),
+    count: inYear.length, byType, cats, months, prevMonths, busiest, quietest, busiestItem,
+    avgMonth: total / (curYear ? new Date().getMonth() + 1 : 12), biggest,
+    visits: visits.length, assetsServiced: linkedCare.length, care, mvp, runnerUp, mvpMonths,
+    tasksDone: done.length, diyDone: diy.length, topDiy: topDiy && topDiy[1] >= 2 ? { title: topDiy[0], n: topDiy[1] } : null,
+    tasksStillOpen: listed.filter(t => t.status !== "Completed" && yirYear(t.due_date) === y && String(t.due_date).slice(0, 10) < today).length,
+    // a monthly figure only counts the months that had a bill, so one bill is not spread over twelve months
+    utilities: Object.entries(utilMap).sort((a, b) => b[1] - a[1]).map(([type, amount]) => ({ type, amount, perMonth: amount / Math.max(1, utilMonths[type].size) })),
+    billMonths,
+    streak, activeMonths: activeMonths.size, receipts, schedules,
+    typeKey, type: YIR_TYPES[typeKey], badges: badges.slice(0, 3),
     lines: inYear,
   };
 }
@@ -21154,37 +21234,279 @@ function yearReviewCsv({ year, items = [], projects = [] }) {
   rows.push(["", "", "Total", "", "", "", "", lines.reduce((t, e) => t + Number(e.amount || 0), 0).toFixed(2)]);
   return "﻿" + rows.map(r => r.map(q).join(",")).join("\r\n");
 }
+// One sentence that explains the busiest month, when one cost explains it.
+const yirBusiestLine = s => {
+  if (s.busiest < 0) return "";
+  const m = MONTH_NAMES[s.busiest], amt = s.months[s.busiest];
+  const it = s.busiestItem;
+  if (it && Number(it.amount || 0) >= amt * 0.4 && s.cats.length > 0) return `${m} was the busiest month, mostly ${fmt$(it.amount)} for ${String(it.description || "one item").replace(/\.$/, "")}.`;
+  return `${m} was the busiest month, at ${fmt$(amt)}.`;
+};
 function yearReviewHtml({ summary: s, address, projects = [] }) {
   const esc = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const m$ = v => "$" + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const w$ = v => "$" + Math.round(Number(v || 0)).toLocaleString("en-US");
   const lines = [...s.lines].sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
-  const row = (cells, right) => "<tr>" + cells.map((c, i) => `<td${right && right.includes(i) ? ' style="text-align:right"' : ""}>${esc(c)}</td>`).join("") + "</tr>";
-  const monthRows = s.months.map((v, i) => row([MONTH_NAMES[i], v > 0 ? m$(v) : "None"], [1])).join("");
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(s.year)} year in review</title><style>
-  body{font-family:Georgia,'Times New Roman',serif;color:#2A2723;margin:0;background:#f4efe6;font-variant-numeric:lining-nums tabular-nums}
-  .page{max-width:800px;margin:24px auto;background:#fff;padding:36px 44px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
-  h1{font-size:30px;margin:0 0 4px;color:#234A3D} h2{font-size:16px;margin:26px 0 8px;color:#234A3D;border-bottom:1px solid #E8E0D0;padding-bottom:4px}
-  .sub{color:#6E665D;font-size:13px;margin-bottom:18px} .tiles{display:flex;gap:12px;flex-wrap:wrap}
-  .tile{flex:1;min-width:130px;background:#F6F1E7;border-radius:10px;padding:12px 14px} .tile b{display:block;font-size:20px;color:#234A3D} .tile span{font-size:12px;color:#6E665D}
-  table{width:100%;border-collapse:collapse;font-size:12.5px} td,th{padding:6px 6px;border-bottom:1px solid #E8E0D0;text-align:left;vertical-align:top} th{font-size:11px;color:#6E665D;text-transform:none}
-  .print-btn{position:fixed;top:14px;right:14px;background:#234A3D;color:#F4EDDF;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer}
-  @media print{.print-btn{display:none} body{background:#fff} .page{margin:0;box-shadow:none;max-width:100%} tr{page-break-inside:avoid} thead{display:table-header-group}}
+  const row = (cells, right) => "<tr>" + cells.map((c, i) => `<td${right && right.includes(i) ? ' class="r"' : ""}>${esc(c)}</td>`).join("") + "</tr>";
+  const created = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const hasPrev = s.prevTotal > 0;
+  const maxM = Math.max(1, ...s.months, ...(hasPrev ? s.prevMonths : []));
+  const nice = maxM <= 500 ? 500 : maxM <= 1000 ? 1000 : maxM <= 2000 ? 2000 : maxM <= 5000 ? 5000 : Math.ceil(maxM / 5000) * 5000;
+  const CH = 150, colW = 48, bw = hasPrev ? 18 : 26;
+  const bars = s.months.map((v, i) => {
+    const x = 60 + i * colW, h26 = Math.round(v / nice * CH), h25 = hasPrev ? Math.round(s.prevMonths[i] / nice * CH) : 0;
+    return (hasPrev ? `<rect x="${x + 4}" y="${10 + CH - h25}" width="${bw}" height="${h25}" fill="#CFC5B4"/>` : "") +
+      `<rect x="${x + (hasPrev ? 4 + bw + 2 : (colW - bw) / 2)}" y="${10 + CH - h26}" width="${bw}" height="${h26}" fill="${i === s.busiest ? "#C16140" : "#234A3D"}"/>` +
+      `<text x="${x + colW / 2}" y="${10 + CH + 16}" text-anchor="middle">${YIR_MONTHS_SHORT[i]}</text>`;
+  }).join("");
+  const axis = [0, nice / 2, nice].map(v => `<line x1="56" x2="${60 + 12 * colW}" y1="${10 + CH - v / nice * CH}" y2="${10 + CH - v / nice * CH}" stroke="${v ? "#E6DECF" : "#8C8378"}"/><text x="52" y="${14 + CH - v / nice * CH}" text-anchor="end">${w$(v)}</text>`).join("");
+  const chart = `<svg viewBox="0 0 ${60 + 12 * colW + 4} ${CH + 32}" width="100%" role="img" aria-label="Spending by month">${axis}${bars}</svg>`;
+  const catMax = Math.max(1, ...s.cats.map(c => c.total));
+  const catRows = s.cats.map((c, i) => `<tr><td>${esc(c.name)}</td><td class="bar"><span style="width:${Math.max(2, Math.round(c.total / catMax * 100))}%;background:${YIR_CAT_COLORS[i] || "#BFB5A8"}"></span></td><td class="r muted">${c.share === 0 && c.total > 0 ? "&lt;1" : c.share}%</td><td class="r b">${m$(c.total)}</td></tr>`).join("");
+  const kpi = (label, val, sub, cls = "") => `<div class="k"><div class="kl">${esc(label)}</div><div class="kv">${esc(val)}</div>${sub ? `<div class="ks ${cls}">${esc(sub)}</div>` : ""}</div>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(s.year)} year in review</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Hanken+Grotesk:wght@400;600;700&display=swap"><style>
+  body{font-family:'Hanken Grotesk',Arial,sans-serif;color:#2A2723;margin:0;background:#ECE3D2;font-variant-numeric:lining-nums tabular-nums}
+  .page{max-width:760px;margin:24px auto 90px;background:#fff;padding:44px 52px 70px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
+  .brand{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:2px solid #234A3D}
+  .brand .l{display:flex;align-items:center;gap:10px}.tile{width:30px;height:30px;border-radius:8px;background:#234A3D;display:flex;align-items:center;justify-content:center}
+  .wm{font-family:Fraunces,Georgia,serif;font-size:20px;font-weight:600;color:#234A3D}.meta{font-size:12.5px;color:#5E574F;text-align:right;line-height:1.5}
+  h1{font-family:Fraunces,Georgia,serif;font-size:38px;font-weight:600;color:#173026;margin:22px 0 4px}
+  h2{font-family:Fraunces,Georgia,serif;font-size:18px;font-weight:600;color:#173026;margin:28px 0 10px;break-after:avoid}
+  .sub{color:#5E574F;font-size:14px}
+  .kpis{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;border:1px solid #CFC5B4;border-radius:10px;margin-top:20px}
+  .k{padding:13px 15px;border-right:1px solid #CFC5B4}.k:last-child{border-right:0}.kl{font-size:12px;color:#5E574F;font-weight:600}
+  .kv{font-family:Fraunces,Georgia,serif;font-size:24px;font-weight:600;margin-top:3px}.k:first-child .kv{font-size:30px;color:#234A3D;font-weight:700}.ks{font-size:12.5px;color:#5E574F;font-weight:700}.ks.down{color:#2F6B4A}.ks.up{color:#A34E31}
+  svg text{font-size:11px;fill:#5E574F;font-family:'Hanken Grotesk',Arial,sans-serif}
+  .legend{display:flex;gap:14px;font-size:12px;color:#5E574F}.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;vertical-align:-1px}
+  .note{font-size:12.5px;color:#5E574F;margin-top:6px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}th{font-size:12px;color:#5E574F;font-weight:600;text-align:left;padding:0 6px 6px 0;border-bottom:1px solid #8C8378}
+  td{padding:7px 6px 7px 0;border-bottom:1px solid #E6DECF;vertical-align:top}.r{text-align:right}.b{font-weight:600}.muted{color:#5E574F}
+  td.bar{width:38%}td.bar span{display:block;height:8px}tr.tot td{font-weight:700;border-bottom:0}
+  .two{display:grid;grid-template-columns:1.2fr 1fr;gap:28px}
+  .foot{position:fixed;left:0;right:0;bottom:0;padding:10px 52px;font-size:11.5px;color:#5E574F;display:flex;justify-content:space-between;background:#fff;border-top:1px solid #E6DECF}
+  .print-btn{position:fixed;top:14px;right:14px;background:#234A3D;color:#F4EDDF;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;font-family:inherit}
+  @media print{.print-btn{display:none}body{background:#fff}.page{margin:0;box-shadow:none;max-width:100%;padding:0 0 40px}tr{break-inside:avoid}thead{display:table-header-group}.foot{padding:8px 0}}
   </style></head><body><button class="print-btn" onclick="window.print()">Save as PDF</button><div class="page">
-  <h1>${esc(s.year)} in review</h1><div class="sub">${esc(address || "Your home")}</div>
-  <div class="tiles"><div class="tile"><b>${m$(s.total)}</b><span>Total spent${s.trend !== null ? ` · ${s.trend > 0 ? "up" : "down"} ${Math.abs(s.trend)}% from ${Number(s.year) - 1}` : ""}</span></div>
-  <div class="tile"><b>${m$(s.avgMonth)}</b><span>Average per month</span></div>
-  <div class="tile"><b>${s.visits}</b><span>Service visits${s.assetsServiced ? ` on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : ""}</span></div>
-  <div class="tile"><b>${s.tasksDone}</b><span>Tasks completed</span></div></div>
-  <h2>Where it went</h2><table><thead><tr><th>Category</th><th style="text-align:right">Items</th><th style="text-align:right">Total</th><th style="text-align:right">Share</th></tr></thead><tbody>${s.cats.map(c => row([c.name, c.count, m$(c.total), c.share + "%"], [1, 2, 3])).join("") || row(["Nothing logged", "", "", ""])}</tbody></table>
-  <h2>By type</h2><table><tbody>${["expense", "project", "service", "bill"].filter(t => s.byType[t].count > 0).map(t => row([YIR_TYPE_LABEL[t] + "s", s.byType[t].count + " item" + (s.byType[t].count === 1 ? "" : "s"), m$(s.byType[t].total)], [2])).join("")}</tbody></table>
-  ${s.utilities.length ? `<h2>Utilities</h2><table><tbody>${s.utilities.map(u => row([UTIL_TYPES[u.type]?.label || "Other", m$(u.amount)], [1])).join("")}</tbody></table>` : ""}
-  <h2>By month</h2><table><tbody>${monthRows}</tbody></table>
+  <div class="brand"><div class="l"><span class="tile">${swMarkSvg(20, "#F4EDDF", "#D2876A")}</span><span class="wm">Steadwell</span></div><div class="meta">Home record<br>Created ${esc(created)}</div></div>
+  <h1>${esc(s.year)} in review</h1><div class="sub">${esc(address || "Your home")} · January 1 to December 31, ${esc(s.year)}</div>
+  <div class="kpis">${kpi("Total spent", m$(s.total).replace(/\.00$/, ""), s.trend !== null ? `${Math.abs(s.trend)}% ${s.trend > 0 ? "more" : "less"} than ${Number(s.year) - 1} (${w$(s.prevTotal)})` : "", s.trend > 0 ? "up" : s.trend < 0 ? "down" : "")}${kpi("Average a month", w$(s.avgMonth))}${kpi("Tasks completed", String(s.tasksDone))}${kpi("Service visits", String(s.visits), s.assetsServiced ? `on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : "")}</div>
+  <div style="display:flex;justify-content:space-between;align-items:baseline"><h2>Spending by month</h2><div class="legend"><span><i style="background:#234A3D"></i>${esc(s.year)}</span>${hasPrev ? `<span><i style="background:#CFC5B4"></i>${Number(s.year) - 1}</span>` : ""}</div></div>
+  ${chart}<div class="note">${esc(yirBusiestLine(s))}${s.quietest >= 0 ? ` Quietest: ${MONTH_NAMES[s.quietest]}, ${w$(s.months[s.quietest])}.` : ""}</div>
+  <div class="two"><div><h2>Where it went</h2><table><thead><tr><th>Category</th><th></th><th class="r">Share</th><th class="r">Total</th></tr></thead><tbody>${catRows || row(["Nothing logged", "", "", ""])}<tr class="tot"><td colspan="3">Total</td><td class="r">${m$(s.total)}</td></tr></tbody></table></div>
+  <div><h2>By type</h2><table><tbody>${["bill", "service", "expense", "project"].filter(t => s.byType[t].count > 0).map(t => row([{ bill: "Utility bills", service: "Service visits", expense: "Expenses", project: "Projects" }[t], s.byType[t].count, m$(s.byType[t].total)], [1, 2])).join("")}</tbody></table>
+  ${s.utilities.length ? `<h2>Utilities</h2><table><tbody>${s.utilities.map(u => row([UTIL_TYPES[u.type]?.label || "Other", `about ${w$(u.perMonth)} a month`, m$(u.amount)], [1, 2])).join("")}</tbody></table>` : ""}</div></div>
+  ${s.care.length ? `<h2>Care by item</h2><table><thead><tr><th>Item</th><th>Last service</th><th class="r">Visits</th><th class="r">Cost</th></tr></thead><tbody>${s.care.map(c => row([c.name, c.last ? fmtD(c.last) : "", c.visits, c.cost > 0 ? m$(c.cost) : "Free"], [2, 3])).join("")}</tbody></table>` : ""}
   ${s.biggest.length ? `<h2>Biggest costs</h2><table><tbody>${s.biggest.map(e => row([fmtD(String(e.date || "").slice(0, 10)), e.description, m$(e.amount)], [2])).join("")}</tbody></table>` : ""}
-  <h2>All ${s.count} item${s.count === 1 ? "" : "s"}</h2><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Vendor</th><th style="text-align:right">Amount</th></tr></thead><tbody>${lines.map(e => row([fmtD(String(e.date || "").slice(0, 10)), YIR_TYPE_LABEL[yirType(e)], e.description, yirCat(e), e.vendor || "", m$(e.amount)], [5])).join("")}</tbody></table>
-  </div></body></html>`;
+  <h2>All ${s.count} item${s.count === 1 ? "" : "s"}</h2><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Vendor</th><th class="r">Amount</th></tr></thead><tbody>${lines.map(e => row([fmtD(String(e.date || "").slice(0, 10)), YIR_TYPE_LABEL[yirType(e)], e.description, yirCat(e), e.vendor || "", m$(e.amount)], [5])).join("")}<tr class="tot"><td colspan="5">Total</td><td class="r">${m$(s.total)}</td></tr></tbody></table>
+  </div><div class="foot"><span>Prepared with Steadwell · trysteadwell.app</span><span>${esc(s.year)} in review</span></div></body></html>`;
 }
-function YearReviewModal({ year, summary: s, items, projects = [], address, onClose, toast }) {
-  const cardStyle = { background: "var(--cream2)", borderRadius: 12, padding: ".7rem .8rem" };
+
+// ── Share images, drawn on a canvas so they can be saved or sent to any app ──────────────────
+const YIR_F = { serif: "Fraunces, Georgia, serif", sans: "'Hanken Grotesk', Arial, sans-serif" };
+async function yirFontsReady() {
+  try {
+    if (!document.fonts || !document.fonts.load) return;
+    const want = ["700 100px Fraunces", "600 100px Fraunces", "italic 400 60px Fraunces", "500 40px 'Hanken Grotesk'", "600 40px 'Hanken Grotesk'", "700 40px 'Hanken Grotesk'"];
+    await Promise.race([Promise.all(want.map(f => document.fonts.load(f))), new Promise(r => setTimeout(r, 2500))]);
+  } catch { /* system fonts are the fallback */ }
+}
+const yirRR = (c, x, y, w, h, r) => { c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, r); else { c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); } };
+// Text that shrinks to fit maxW; returns the width drawn.
+function yirText(c, str, x, y, { size, weight = 400, family = YIR_F.sans, color, align = "left", maxW = 0, italic = false, spacing = 0 }) {
+  let s = size;
+  const set = () => { c.font = `${italic ? "italic " : ""}${weight} ${s}px ${family}`; };
+  set();
+  if (spacing && "letterSpacing" in c) c.letterSpacing = `${spacing}px`;
+  while (maxW && c.measureText(str).width > maxW && s > 10) { s -= 2; set(); }
+  c.fillStyle = color; c.textAlign = align; c.textBaseline = "alphabetic";
+  c.fillText(str, x, y);
+  if ("letterSpacing" in c) c.letterSpacing = "0px";
+  return c.measureText(str).width;
+}
+function yirWrap(c, str, x, y, maxW, lineH, opts) {
+  c.font = `${opts.weight || 400} ${opts.size}px ${opts.family || YIR_F.sans}`;
+  const words = String(str).split(/\s+/); let line = "", yy = y;
+  words.forEach(w => { const t = line ? line + " " + w : w; if (c.measureText(t).width > maxW && line) { yirText(c, line, x, yy, opts); line = w; yy += lineH; } else line = t; });
+  if (line) { yirText(c, line, x, yy, opts); yy += lineH; }
+  return yy;
+}
+function yirMark(c, x, y, size, { tile, stroke, dot }) {
+  if (tile) { c.fillStyle = tile; yirRR(c, x, y, size, size, size * 0.25); c.fill(); }
+  const inner = size * 0.7, k = inner / 48, ox = x + (size - inner) / 2, oy = y + (size - inner) / 2;
+  c.save(); c.translate(ox, oy); c.scale(k, k);
+  c.strokeStyle = stroke; c.lineCap = "round"; c.lineJoin = "round";
+  SW_MARK.forEach(p => { c.lineWidth = p.w; c.stroke(new Path2D(p.d)); });
+  c.fillStyle = dot; c.beginPath(); c.arc(24, 18.3, 1.5, 0, Math.PI * 2); c.fill();
+  c.restore();
+}
+function yirProgress(c, W, idx, n, on, off) {
+  const gap = 10, w = (W - 192 - gap * (n - 1)) / n;
+  for (let i = 0; i < n; i++) { c.fillStyle = i <= idx ? on : off; yirRR(c, 96 + i * (w + gap), 90, w, 8, 4); c.fill(); }
+}
+function yirMonthBars(c, x, y, w, h, months, { color, peak, labels, labelColor, labelSize = 26 }) {
+  const max = Math.max(1, ...months), gap = 12, bw = (w - gap * 11) / 12;
+  months.forEach((v, i) => {
+    const bh = Math.max(v > 0 ? 14 : 6, Math.round(v / max * h));
+    c.fillStyle = v === max && v > 0 ? peak : color; yirRR(c, x + i * (bw + gap), y + h - bh, bw, bh, Math.min(8, bw / 3)); c.fill();
+    if (labels) yirText(c, "JFMAMJJASOND"[i], x + i * (bw + gap) + bw / 2, y + h + labelSize + 8, { size: labelSize, color: labelColor, align: "center" });
+  });
+}
+function yirSeal(c, cx, cy, r, typeName, accent, year) {
+  c.fillStyle = accent; c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
+  c.save(); c.setLineDash([2, 10]); c.lineCap = "round"; c.strokeStyle = "#F4EDDF"; c.lineWidth = 3; c.beginPath(); c.arc(cx, cy, r * 0.915, 0, Math.PI * 2); c.stroke(); c.restore();
+  // ring text, letter by letter around the circle
+  const unit = `${typeName.replace(/^The /, "").toUpperCase()} · ${year} · `;
+  const txt = unit.repeat(Math.max(1, Math.floor(42 / unit.length)));
+  const fs = Math.round(r * 0.126), rr = r * 0.785;
+  c.font = `700 ${fs}px ${YIR_F.sans}`; c.fillStyle = "#F4EDDF"; c.textAlign = "center"; c.textBaseline = "middle";
+  const step = (Math.PI * 2) / txt.length;
+  [...txt].forEach((ch, i) => { const a = -Math.PI / 2 + i * step; c.save(); c.translate(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); c.rotate(a + Math.PI / 2); c.fillText(ch, 0, 0); c.restore(); });
+  c.textBaseline = "alphabetic";
+  c.fillStyle = "#F4EDDF"; c.beginPath(); c.arc(cx, cy, r * 0.6, 0, Math.PI * 2); c.fill();
+  const ms = r * 1.0; yirMark(c, cx - ms / 2, cy - ms / 2 - r * 0.03, ms, { stroke: "#234A3D", dot: accent });
+}
+function yirFooterBrand(c, x, y, { tile, stroke, dot, color, size = 72 }) {
+  yirMark(c, x, y, size, { tile, stroke, dot });
+  yirText(c, "Steadwell", x + size + 18, y + size * 0.68, { size: Math.round(size * 0.56), weight: 600, family: YIR_F.serif, color });
+}
+// The share images. Each returns null when there is nothing worth showing on it.
+const YIR_SLIDES = {
+  year(c, W, H, s, o) {
+    c.fillStyle = "#173026"; c.fillRect(0, 0, W, H);
+    yirProgress(c, W, o.idx, o.n, "#F4EDDF", "rgba(244,237,223,.28)");
+    yirText(c, "Our home, this year", 96, 290, { size: 38, weight: 600, color: "#A7BFA8" });
+    yirText(c, s.year, 90, 540, { size: 260, weight: 700, family: YIR_F.serif, color: "#F4EDDF", spacing: -8 });
+    yirText(c, "well looked after.", 96, 630, { size: 60, italic: true, family: YIR_F.serif, color: "#D2876A" });
+    const rows = [[s.tasksDone, s.tasksDone === 1 ? "home task done" : "home tasks done"], [s.visits, s.visits === 1 ? "visit from the pros" : "visits from the pros"], [s.assetsServiced, s.assetsServiced === 1 ? "system kept running" : "systems kept running"]].filter(r => r[0] > 0);
+    if (o.money && s.trend !== null && s.trend !== 0) rows.push([`${Math.abs(s.trend)}%`, s.trend < 0 ? "less spent than last year" : "more invested than last year"]);
+    let y = 860;
+    c.font = `600 110px ${YIR_F.serif}`;
+    const numW = Math.min(300, Math.max(...rows.map(r => c.measureText(String(r[0])).width)));
+    const lx = 96 + numW + 44;
+    rows.forEach(([n, label]) => { yirText(c, String(n), 96, y, { size: 110, weight: 600, family: YIR_F.serif, color: "#F4EDDF", maxW: 300 }); yirText(c, label, lx, y, { size: 46, weight: 500, color: "#F4EDDF", maxW: W - lx - 96 }); y += 170; });
+    yirFooterBrand(c, 96, H - 260 - 72, { tile: "#F4EDDF", stroke: "#234A3D", dot: "#C16140", color: "#F4EDDF" });
+  },
+  mvp(c, W, H, s, o) {
+    if (!s.mvp) return null;
+    c.fillStyle = "#F4EDDF"; c.fillRect(0, 0, W, H);
+    yirProgress(c, W, o.idx, o.n, "#234A3D", "rgba(35,74,61,.2)");
+    yirText(c, "Our most looked-after system", 96, 290, { size: 38, weight: 600, color: "#5E574F" });
+    yirText(c, s.mvp.name, 92, 460, { size: 150, weight: 700, family: YIR_F.serif, color: "#173026", maxW: W - 192, spacing: -4 });
+    const v = s.mvp.visits;
+    let y = yirWrap(c, `${v} ${v === 1 ? "visit" : "visits"} from the pros kept it running all year.`, 96, 560, W - 192, 60, { size: 46, weight: 500, color: "#173026" });
+    y += 90;
+    yirText(c, "When it got attention", 96, y, { size: 30, weight: 600, color: "#5E574F" });
+    const ty = y + 90; c.fillStyle = "#CFC5B4"; yirRR(c, 96, ty - 2, W - 192, 4, 2); c.fill();
+    s.mvpMonths.forEach(m => { const x = 96 + (m + 0.5) / 12 * (W - 192); c.fillStyle = "#C16140"; c.beginPath(); c.arc(x, ty, 30, 0, Math.PI * 2); c.fill(); yirText(c, YIR_MONTHS_SHORT[m], x, ty + 78, { size: 26, weight: 700, color: "#173026", align: "center" }); });
+    yirText(c, "Jan", 96, ty + 140, { size: 26, color: "#5E574F" }); yirText(c, "Dec", W - 96, ty + 140, { size: 26, color: "#5E574F", align: "right" });
+    if (s.runnerUp) {
+      const by = ty + 220; c.fillStyle = "#FFFCF6"; yirRR(c, 96, by, W - 192, 120, 28); c.fill();
+      yirText(c, "Runner-up", 132, by + 74, { size: 34, color: "#5E574F" });
+      yirText(c, `${s.runnerUp.name}, ${s.runnerUp.visits} ${s.runnerUp.visits === 1 ? "visit" : "visits"}`, W - 132, by + 76, { size: 44, weight: 600, family: YIR_F.serif, color: "#173026", align: "right", maxW: W - 192 - 260 });
+    }
+    yirFooterBrand(c, 96, H - 260 - 72, { tile: "#234A3D", stroke: "#F4EDDF", dot: "#D2876A", color: "#173026" });
+  },
+  diy(c, W, H, s, o) {
+    if (s.tasksDone < 5 || s.diyDone < 1) return null;
+    c.fillStyle = "#A34E31"; c.fillRect(0, 0, W, H);
+    yirProgress(c, W, o.idx, o.n, "#FFFCF6", "rgba(255,252,246,.3)");
+    yirText(c, "Rolled up our sleeves", 96, 290, { size: 38, weight: 600, color: "#F6E9E1" });
+    const bw = yirText(c, String(s.diyDone), 90, 540, { size: 270, weight: 700, family: YIR_F.serif, color: "#FFFCF6", spacing: -8 });
+    yirText(c, `of ${s.tasksDone}`, 90 + bw + 30, 540, { size: 90, italic: true, family: YIR_F.serif, color: "#FFFCF6" });
+    yirText(c, "tasks done ourselves", 96, 630, { size: 46, weight: 500, color: "#FFFCF6" });
+    const cells = Math.min(s.tasksDone, 60), mine = Math.round(s.diyDone / s.tasksDone * cells);
+    const cols = 12, gap = 12, cw = (W - 192 - gap * (cols - 1)) / cols;
+    for (let i = 0; i < cells; i++) { const r = Math.floor(i / cols), col = i % cols; c.fillStyle = i < mine ? "#FFFCF6" : "rgba(255,252,246,.32)"; yirRR(c, 96 + col * (cw + gap), 730 + r * (cw + gap), cw, cw, 14); c.fill(); }
+    let y = 730 + Math.ceil(cells / cols) * (cw + gap) + 50;
+    c.fillStyle = "#FFFCF6"; yirRR(c, 96, y - 24, 26, 26, 8); c.fill(); yirText(c, `Us, ${s.diyDone}`, 136, y, { size: 30, color: "#F6E9E1" });
+    c.fillStyle = "rgba(255,252,246,.32)"; yirRR(c, 380, y - 24, 26, 26, 8); c.fill(); yirText(c, `The pros, ${s.tasksDone - s.diyDone}`, 420, y, { size: 30, color: "#F6E9E1" });
+    if (s.topDiy) yirWrap(c, `Most-repeated DIY job: ${s.topDiy.title}, ${s.topDiy.n} times.`, 96, y + 120, W - 192, 54, { size: 40, weight: 500, color: "#FFFCF6" });
+    yirFooterBrand(c, 96, H - 260 - 72, { tile: "#FFFCF6", stroke: "#A34E31", dot: "#234A3D", color: "#FFFCF6" });
+  },
+  type(c, W, H, s, o) {
+    c.fillStyle = "#234A3D"; c.fillRect(0, 0, W, H);
+    yirProgress(c, W, o.idx, o.n, "#F4EDDF", "rgba(244,237,223,.28)");
+    yirText(c, `In ${s.year}, our home had`, W / 2, 250, { size: 38, weight: 600, color: "#A7BFA8", align: "center" });
+    yirSeal(c, W / 2, 500, 190, s.type.name, s.type.accent, s.year);
+    yirText(c, s.type.name, W / 2, 860, { size: 130, weight: 700, family: YIR_F.serif, color: "#F4EDDF", align: "center", maxW: W - 160, spacing: -3 });
+    c.textAlign = "center";
+    let y = 960; c.font = `400 44px ${YIR_F.sans}`;
+    const words = s.type.line.split(" "); let line = "";
+    words.forEach(w => { const t = line ? line + " " + w : w; if (c.measureText(t).width > 820 && line) { yirText(c, line, W / 2, y, { size: 44, color: "#E7EDE7", align: "center" }); line = w; y += 60; } else line = t; });
+    if (line) { yirText(c, line, W / 2, y, { size: 44, color: "#E7EDE7", align: "center" }); y += 60; }
+    if (s.badges.length) {
+      const n = s.badges.length, gap = 18, bw = (W - 192 - gap * (n - 1)) / n, by = y + 50;
+      s.badges.forEach((b, i) => {
+        const x = 96 + i * (bw + gap); c.fillStyle = "#173026"; yirRR(c, x, by, bw, 230, 26); c.fill();
+        c.fillStyle = "#F4EDDF"; c.beginPath(); c.arc(x + bw / 2, by + 70, 38, 0, Math.PI * 2); c.fill();
+        yirText(c, b.n, x + bw / 2, by + 83, { size: 34, weight: 700, family: YIR_F.serif, color: "#234A3D", align: "center", maxW: 70 });
+        yirWrapCenter(c, b.t, x + bw / 2, by + 160, bw - 30, 36, { size: 30, weight: 600, color: "#F4EDDF" });
+      });
+    }
+    yirText(c, "What kind of homeowner are you?", W / 2, H - 260 - 70, { size: 34, color: "#A7BFA8", align: "center" });
+    yirText(c, "trysteadwell.app", W / 2, H - 260, { size: 46, weight: 600, family: YIR_F.serif, color: "#F4EDDF", align: "center" });
+  },
+  summary(c, W, H, s, o) {
+    c.fillStyle = "#173026"; c.fillRect(0, 0, W, H);
+    const tall = H > 1500, g = tall ? 2.2 : 1, L = 76, R = W - 76, top = tall ? 330 : 72;
+    yirText(c, "Our home's year", L, top + 30, { size: 30, weight: 600, color: "#A7BFA8" });
+    yirText(c, s.year, L - 4, top + 175, { size: 150, weight: 700, family: YIR_F.serif, color: "#F4EDDF", spacing: -5 });
+    yirSeal(c, R - 115, top + 115, 115, s.type.name, s.type.accent, s.year);
+    let y = top + 230 + 40 * g;
+    const lw = yirText(c, "Our type:", L, y + 20, { size: 32, color: "#A7BFA8" });
+    yirText(c, s.type.name, L + lw + 18, y + 22, { size: 64, weight: 600, family: YIR_F.serif, color: "#F0B49A", maxW: R - L - lw - 18 });
+    y += 60 + 34 * g;
+    const tiles = [[s.tasksDone, "tasks done"], [s.diyDone, "done ourselves"], [s.visits, "pro visits"]];
+    const tw = (R - L - 32) / 3;
+    tiles.forEach(([n, l], i) => { const x = L + i * (tw + 16); c.fillStyle = "#234A3D"; yirRR(c, x, y, tw, 168, 24); c.fill(); yirText(c, String(n), x + 26, y + 98, { size: 76, weight: 600, family: YIR_F.serif, color: "#F4EDDF", maxW: tw - 52 }); yirText(c, l, x + 26, y + 142, { size: 27, color: "#F4EDDF", maxW: tw - 52 }); });
+    y += 168 + 16;
+    const hw = (R - L - 16) / 2;
+    const hi = [["Most looked after", s.mvp ? s.mvp.name : "Every system"], ["Busiest month", s.busiest >= 0 ? MONTH_NAMES[s.busiest] : "None"]];
+    if (o.money && s.trend !== null && s.trend !== 0) hi[1] = ["Compared with last year", `${Math.abs(s.trend)}% ${s.trend < 0 ? "less spent" : "more invested"}`];
+    hi.forEach(([k, v], i) => { const x = L + i * (hw + 16); c.fillStyle = "#234A3D"; yirRR(c, x, y, hw, 134, 24); c.fill(); yirText(c, k, x + 26, y + 46, { size: 25, color: "#A7BFA8" }); yirText(c, v, x + 26, y + 104, { size: 46, weight: 600, family: YIR_F.serif, color: "#F4EDDF", maxW: hw - 52 }); });
+    y += 134 + 34 * g;
+    yirMonthBars(c, L, y, R - L, 96, s.months, { color: "#4F7A68", peak: "#D2876A", labels: true, labelColor: "#A7BFA8", labelSize: 22 });
+    y += 96 + 40 + 30 * g;
+    let x = L; c.font = `600 25px ${YIR_F.sans}`;
+    s.badges.forEach(b => { const t = b.full || `${b.n} ${b.t}`; const w = c.measureText(t).width + 44; if (x + w > R) return; c.strokeStyle = "rgba(244,237,223,.35)"; c.lineWidth = 2; yirRR(c, x, y, w, 52, 26); c.stroke(); yirText(c, t, x + 22, y + 35, { size: 25, weight: 600, color: "#F4EDDF" }); x += w + 12; });
+    const fy = H - (tall ? 260 : 64) - 60;
+    c.fillStyle = "rgba(244,237,223,.18)"; c.fillRect(L, fy - 24, R - L, 2);
+    yirFooterBrand(c, L, fy, { tile: "#F4EDDF", stroke: "#234A3D", dot: "#C16140", color: "#F4EDDF", size: 60 });
+    yirText(c, "Find your type at trysteadwell.app", R, fy + 40, { size: 26, color: "#A7BFA8", align: "right", maxW: R - L - 320 });
+  },
+};
+function yirWrapCenter(c, str, cx, y, maxW, lineH, opts) {
+  c.font = `${opts.weight || 400} ${opts.size}px ${opts.family || YIR_F.sans}`;
+  const words = String(str).split(/\s+/); let line = "", yy = y;
+  words.forEach(w => { const t = line ? line + " " + w : w; if (c.measureText(t).width > maxW && line) { yirText(c, line, cx, yy, { ...opts, align: "center" }); line = w; yy += lineH; } else line = t; });
+  if (line) yirText(c, line, cx, yy, { ...opts, align: "center" });
+}
+// Which images a person can share for this summary, in order. Story: slides plus the summary; Post: the summary tile.
+function yirShareList(s, format) {
+  if (format === "post") return [{ key: "summary", label: "Summary", w: 1080, h: 1350 }];
+  const slides = ["year", "mvp", "diy", "type"].filter(k => k === "year" || k === "type" || (k === "mvp" ? !!s.mvp : s.tasksDone >= 5 && s.diyDone >= 1));
+  const labels = { year: "Your year", mvp: "Most cared for", diy: "DIY", type: "Your type" };
+  return [{ key: "summary", label: "Summary", w: 1080, h: 1920 }, ...slides.map(k => ({ key: k, label: labels[k], w: 1080, h: 1920 }))];
+}
+function yirRenderImage(spec, s, opts) {
+  const cv = document.createElement("canvas"); cv.width = spec.w; cv.height = spec.h;
+  const c = cv.getContext("2d");
+  YIR_SLIDES[spec.key](c, spec.w, spec.h, s, opts);
+  return cv;
+}
+
+function YirCard({ title, children, style }) {
+  return (
+    <div style={{ border: "1px solid var(--stone)", borderRadius: 16, padding: "1rem", ...style }}>
+      {title && <div style={{ fontWeight: 700, fontSize: ".98rem", marginBottom: ".65rem" }}>{title}</div>}
+      {children}
+    </div>
+  );
+}
+function YearReviewModal({ year, summary: s, items, projects = [], address, onClose, toast, onReviewTasks }) {
+  useBodyScrollLock();
+  const [sharing, setSharing] = useState(false);
   const download = () => {
     try {
       const blob = new Blob([yearReviewCsv({ year, items, projects })], { type: "text/csv;charset=utf-8" });
@@ -21203,58 +21525,240 @@ function YearReviewModal({ year, summary: s, items, projects = [], address, onCl
     catch { try { w.close(); } catch { /* already closed */ } toast("Couldn't open the printable version", "error"); }
   };
   const empty = s.count === 0 && s.visits === 0 && s.tasksDone === 0;
+  const hasPrev = s.prevTotal > 0;
+  const maxM = Math.max(1, ...s.months, ...(hasPrev ? s.prevMonths : []));
+  const CH = 150;
+  const catTop = s.cats.slice(0, 5), catRest = s.cats.slice(5);
+  const cats = catRest.length ? [...catTop, { name: "Everything else", total: catRest.reduce((t, c) => t + c.total, 0), count: catRest.reduce((t, c) => t + c.count, 0), share: catRest.reduce((t, c) => t + c.share, 0) }] : catTop;
+  const muted = { fontSize: ".78rem", color: "#5E574F" };
+  const tile = (val, label) => (
+    <div style={{ background: "var(--cream)", borderRadius: 14, padding: ".8rem .9rem" }}>
+      <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.55rem", fontWeight: 600, lineHeight: 1.1 }}>{val}</div>
+      <div style={{ fontSize: ".78rem", color: "#5E574F", marginTop: 2 }}>{label}</div>
+    </div>
+  );
+  if (sharing) return <YearShareModal summary={s} onBack={() => setSharing(false)} onClose={onClose} toast={toast} />;
   return (
-    <Modal title={`${year} in review`} onClose={onClose} footer={
-      <div className="modal-footer" style={{ flexWrap: "wrap" }}>
-        <button className="btn btn-ghost" onClick={onClose}>Close</button>
-        {!empty && <button className="btn btn-ghost" onClick={print}>Print or save as PDF</button>}
-        {s.count > 0 && <button className="btn btn-primary" onClick={download}>Download spreadsheet</button>}
-      </div>
-    }>
-      {empty ? (
-        <p style={{ margin: 0, color: "#6E665D" }}>Nothing was logged in {year}.</p>
-      ) : (
-        <div style={{ display: "grid", gap: ".9rem" }}>
-          <div>
-            <div style={{ fontSize: ".78rem", color: "#6E665D", fontWeight: 600 }}>Total spent in {year}</div>
-            <div style={{ fontFamily: "'Fraunces',serif", fontSize: "2rem", fontWeight: 700, color: "var(--pine)" }}>{fmt$(s.total)}</div>
-            {s.trend !== null && <div style={{ fontSize: ".8rem", fontWeight: 600, color: s.trend > 0 ? "#B0432B" : "#3E7D5A" }}>{s.trend > 0 ? "↑" : "↓"} {Math.abs(s.trend)}% compared with {Number(year) - 1} ({fmt$(s.prevTotal)})</div>}
+    <div className="overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal yir-modal" role="dialog" aria-modal="true" aria-label={`${year} in review`}>
+        <div className="modal-handle" />
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: ".75rem", padding: "1rem 1.25rem", borderBottom: "1px solid var(--stone)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: ".7rem", minWidth: 0 }}>
+            <span style={{ width: 36, height: 36, borderRadius: 10, background: "var(--pine)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><SwMark size={24} /></span>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.35rem", fontWeight: 600, lineHeight: 1.15 }}>{year} in review</div>
+              {address && <div style={{ ...muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{address}</div>}
+            </div>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: ".55rem" }}>
-            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{fmt$(s.avgMonth)}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Average per month</div></div>
-            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{s.busiest >= 0 ? `${MONTH_NAMES[s.busiest]} · ${fmt$(s.months[s.busiest])}` : "None"}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Busiest month</div></div>
-            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{s.visits}{s.assetsServiced ? ` on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : ""}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Service visits</div></div>
-            <div style={cardStyle}><div style={{ fontWeight: 700 }}>{s.tasksDone}</div><div style={{ fontSize: ".74rem", color: "#6E665D" }}>Tasks completed</div></div>
-          </div>
-          {s.cats.length > 0 && (
-            <div>
-              <div style={{ fontWeight: 700, marginBottom: ".4rem" }}>Where it went</div>
-              {s.cats.slice(0, 6).map(c => (
-                <div key={c.name} style={{ marginBottom: ".45rem" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem" }}><span>{CAT_ICONS[c.name] || "🔧"} {c.name}</span><strong>{fmt$(c.total)}</strong></div>
-                  <div style={{ height: 6, background: "var(--stone)", borderRadius: 4, overflow: "hidden" }}><div style={{ width: Math.max(c.share, 2) + "%", height: "100%", background: "var(--pine)" }} /></div>
-                  <div style={{ fontSize: ".7rem", color: "#6E665D" }}>{c.share === 0 && c.total > 0 ? "<1" : c.share}% · {c.count} item{c.count === 1 ? "" : "s"}</div>
-                </div>
-              ))}
-              {s.cats.length > 6 && <div style={{ fontSize: ".74rem", color: "#6E665D" }}>and {s.cats.length - 6} more in the spreadsheet</div>}
-            </div>
-          )}
-          {s.utilities.length > 0 && (
-            <div>
-              <div style={{ fontWeight: 700, marginBottom: ".3rem" }}>Utilities</div>
-              {s.utilities.map(u => <div key={u.type} style={{ display: "flex", justifyContent: "space-between", fontSize: ".84rem" }}><span>{UTIL_TYPES[u.type]?.icon || "🧾"} {UTIL_TYPES[u.type]?.label || "Other"}</span><strong>{fmt$(u.amount)}</strong></div>)}
-            </div>
-          )}
-          {s.biggest.length > 0 && (
-            <div>
-              <div style={{ fontWeight: 700, marginBottom: ".3rem" }}>Biggest costs</div>
-              {s.biggest.map(e => <div key={e.id} style={{ display: "flex", justifyContent: "space-between", gap: ".6rem", fontSize: ".84rem" }}><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.description}</span><strong>{fmt$(e.amount)}</strong></div>)}
-            </div>
-          )}
-          {s.tasksStillOpen > 0 && <div style={{ ...cardStyle, fontSize: ".82rem" }}>{s.tasksStillOpen} task{s.tasksStillOpen === 1 ? " that was" : "s that were"} due in {year} {s.tasksStillOpen === 1 ? "is" : "are"} still open. Check the Tasks tab to finish, move or delete {s.tasksStillOpen === 1 ? "it" : "them"}.</div>}
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close" style={{ minWidth: 40, minHeight: 40 }}>✕</button>
         </div>
-      )}
-    </Modal>
+        <div className="modal-body" style={{ display: "grid", gap: "1.1rem" }}>
+          {empty ? (
+            <p style={{ margin: 0, color: "#6E665D" }}>Nothing was logged in {year}.</p>
+          ) : (<>
+            <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: ".75rem", flexWrap: "wrap" }}>
+              <div>
+                <div style={{ fontSize: ".8rem", fontWeight: 600, color: "#5E574F" }}>Total spent in {year}</div>
+                <div style={{ fontFamily: "'Fraunces',serif", fontSize: "2.6rem", fontWeight: 700, color: "var(--pine)", lineHeight: 1, letterSpacing: "-.5px", fontVariantNumeric: "lining-nums" }}>{fmt$(s.total)}</div>
+              </div>
+              {s.trend !== null && (
+                <div style={{ textAlign: "right" }}>
+                  <span style={{ display: "inline-block", background: s.trend > 0 ? "#FBEDE7" : "#E9F1EA", color: s.trend > 0 ? "#A34E31" : "#2F6B4A", fontWeight: 700, fontSize: ".82rem", padding: "4px 11px", borderRadius: 20 }}>{s.trend > 0 ? "↑" : "↓"} {Math.abs(s.trend)}% from {Number(year) - 1}</span>
+                  <div style={{ ...muted, marginTop: 4 }}>{Number(year) - 1} total was {fmt$(s.prevTotal)}</div>
+                </div>
+              )}
+            </div>
+            <div className="yir-tiles">
+              {tile(String(s.tasksDone), "Tasks completed")}
+              {tile(String(s.visits), s.assetsServiced ? `Service visits on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : "Service visits")}
+              {tile(fmt$(s.avgMonth), "Average a month")}
+              {tile(s.busiest >= 0 ? MONTH_NAMES[s.busiest] : "None", s.busiest >= 0 ? `Busiest month, ${fmt$(s.months[s.busiest])}` : "Busiest month")}
+            </div>
+            {s.count > 0 && (
+              <YirCard>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: ".7rem", gap: ".5rem", flexWrap: "wrap" }}>
+                  <div style={{ fontWeight: 700, fontSize: ".98rem" }}>Month by month</div>
+                  <div style={{ display: "flex", gap: ".8rem", ...muted }}>
+                    <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "var(--pine)" }} />{year}</span>
+                    {hasPrev && <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "#CFC5B4" }} />{Number(year) - 1}</span>}
+                  </div>
+                </div>
+                <div role="img" aria-label={`Spending by month in ${year}`} style={{ display: "flex", gap: 6, alignItems: "flex-end", height: CH + 18, borderBottom: "1px solid #CFC5B4" }}>
+                  {s.months.map((v, i) => (
+                    <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%", gap: 3 }}>
+                      {i === s.busiest && <div style={{ fontSize: ".66rem", fontWeight: 700, color: "var(--rust)", whiteSpace: "nowrap" }}>{fmt$(v)}</div>}
+                      <div style={{ display: "flex", gap: 2, alignItems: "flex-end", width: "100%", justifyContent: "center" }}>
+                        {hasPrev && <div style={{ width: "40%", height: Math.round(s.prevMonths[i] / maxM * CH), background: "#CFC5B4", borderRadius: "3px 3px 0 0" }} />}
+                        <div style={{ width: hasPrev ? "40%" : "60%", height: Math.round(v / maxM * CH), background: i === s.busiest ? "var(--rust)" : "var(--pine)", borderRadius: "3px 3px 0 0" }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 6, marginTop: 4 }}>{YIR_MONTHS_SHORT.map(m => <div key={m} style={{ flex: 1, textAlign: "center", fontSize: ".66rem", color: "#5E574F" }}>{m[0]}</div>)}</div>
+                <div style={{ ...muted, marginTop: ".55rem" }}>{yirBusiestLine(s)}</div>
+              </YirCard>
+            )}
+            <div className="yir-two">
+              {cats.length > 0 && (
+                <YirCard title="Where it went">
+                  <div style={{ display: "flex", height: 12, borderRadius: 6, overflow: "hidden", marginBottom: ".75rem", background: "var(--stone)" }}>
+                    {cats.map((c, i) => <div key={c.name} title={c.name} style={{ width: `${s.total > 0 ? c.total / s.total * 100 : 0}%`, background: YIR_CAT_COLORS[i] || "#BFB5A8" }} />)}
+                  </div>
+                  {cats.map((c, i) => (
+                    <div key={c.name} style={{ display: "flex", alignItems: "center", gap: ".5rem", fontSize: ".86rem", padding: "3px 0" }}>
+                      <span style={{ width: 10, height: 10, borderRadius: 3, background: YIR_CAT_COLORS[i] || "#BFB5A8", flexShrink: 0 }} />
+                      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</span>
+                      <span style={muted}>{c.share === 0 && c.total > 0 ? "<1" : c.share}%</span>
+                      <strong style={{ width: 62, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt$(c.total)}</strong>
+                    </div>
+                  ))}
+                </YirCard>
+              )}
+              {s.biggest.length > 0 && (
+                <YirCard title="Biggest costs">
+                  {s.biggest.map(e => (
+                    <div key={e.id} style={{ display: "flex", justifyContent: "space-between", gap: ".6rem", fontSize: ".86rem", padding: ".4rem 0", borderTop: "1px solid var(--cream2)" }}>
+                      <span style={{ minWidth: 0 }}>
+                        <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.description}</span>
+                        <span style={{ fontSize: ".74rem", color: "#5E574F" }}>{fmtD(String(e.date || "").slice(0, 10))}{e.vendor ? ` · ${e.vendor}` : ` · ${yirCat(e)}`}</span>
+                      </span>
+                      <strong style={{ fontVariantNumeric: "tabular-nums" }}>{fmt$(e.amount)}</strong>
+                    </div>
+                  ))}
+                </YirCard>
+              )}
+            </div>
+            {(s.care.length > 0 || s.utilities.length > 0) && (
+              <div className="yir-two">
+                {s.care.length > 0 && (
+                  <YirCard title="Care by item">
+                    {s.care.slice(0, 6).map(c => (
+                      <div key={c.id} style={{ display: "flex", alignItems: "center", gap: ".55rem", fontSize: ".86rem", padding: "4px 0" }}>
+                        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</span>
+                        <span aria-hidden="true" style={{ color: "var(--sage-soft)", letterSpacing: 2, fontSize: ".7rem" }}>{"●".repeat(Math.min(c.visits, 6))}</span>
+                        <span style={{ ...muted, width: 54 }}>{c.visits} {c.visits === 1 ? "visit" : "visits"}</span>
+                        <strong style={{ width: 56, textAlign: "right" }}>{c.cost > 0 ? fmt$(c.cost) : "Free"}</strong>
+                      </div>
+                    ))}
+                  </YirCard>
+                )}
+                {s.utilities.length > 0 && (
+                  <YirCard title="Utilities">
+                    <div style={{ ...muted, marginTop: "-.4rem", marginBottom: ".6rem" }}>{fmt$(s.byType.bill.total)} total{s.billMonths > 1 ? `, about ${fmt$(s.byType.bill.total / s.billMonths)} a month` : ""}</div>
+                    {s.utilities.map(u => (
+                      <div key={u.type} style={{ marginBottom: ".55rem" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: ".86rem" }}><span>{UTIL_TYPES[u.type]?.label || "Other"}</span><strong>{fmt$(u.amount)}</strong></div>
+                        <div style={{ height: 7, background: "var(--cream2)", borderRadius: 4, marginTop: 4 }}><div style={{ width: `${Math.max(3, Math.round(u.amount / s.utilities[0].amount * 100))}%`, height: "100%", background: "var(--sky)", borderRadius: 4 }} /></div>
+                      </div>
+                    ))}
+                  </YirCard>
+                )}
+              </div>
+            )}
+            {s.tasksStillOpen > 0 && (
+              <div style={{ background: "var(--warn-bg)", borderRadius: 14, padding: ".8rem 1rem", display: "flex", alignItems: "center", gap: ".75rem", fontSize: ".86rem", flexWrap: "wrap" }}>
+                <div style={{ flex: 1, minWidth: 200 }}>{s.tasksStillOpen} task{s.tasksStillOpen === 1 ? " that was" : "s that were"} due in {year} {s.tasksStillOpen === 1 ? "is" : "are"} still open. Finish, move or delete {s.tasksStillOpen === 1 ? "it" : "them"} to start {Number(year) + 1} clean.</div>
+                {onReviewTasks && <button className="btn btn-ghost btn-sm" onClick={() => { onClose(); onReviewTasks(); }}>Review {s.tasksStillOpen === 1 ? "it" : "them"}</button>}
+              </div>
+            )}
+          </>)}
+        </div>
+        <div className="modal-footer" style={{ flexWrap: "wrap" }}>
+          <button className="btn btn-ghost" onClick={onClose}>Close</button>
+          {s.count > 0 && <button className="btn btn-ghost" onClick={download}>Download spreadsheet</button>}
+          {!empty && <button className="btn btn-ghost" onClick={print}>Print or save as PDF</button>}
+          {!empty && <button className="btn btn-primary" onClick={() => setSharing(true)}>Share my year</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+function YearShareModal({ summary: s, onBack, onClose, toast }) {
+  const [format, setFormat] = useState("story");
+  const [money, setMoney] = useState(false);
+  const [imgs, setImgs] = useState(null);       // [{ key, label, url, blob }]
+  const [picked, setPicked] = useState(null);   // keys to share; null = all
+  const [busy, setBusy] = useState(false);
+  const specs = yirShareList(s, format);
+  const canMoney = s.trend !== null && s.trend !== 0;
+  useEffect(() => {
+    let alive = true; setImgs(null);
+    (async () => {
+      await yirFontsReady();
+      const list = specs.map((spec, i) => {
+        const slideIdx = format === "story" && spec.key !== "summary" ? specs.filter(x => x.key !== "summary").findIndex(x => x.key === spec.key) : 0;
+        const cv = yirRenderImage(spec, s, { money, idx: slideIdx, n: specs.filter(x => x.key !== "summary").length });
+        return { spec, cv };
+      });
+      const out = await Promise.all(list.map(({ spec, cv }) => new Promise(res => cv.toBlob(b => res({ key: spec.key, label: spec.label, blob: b, url: b ? URL.createObjectURL(b) : cv.toDataURL("image/png") }), "image/png"))));
+      if (alive) setImgs(out); else out.forEach(o => o.blob && URL.revokeObjectURL(o.url));
+    })().catch(() => { if (alive) { setImgs([]); toast("Couldn't draw the images", "error"); } });
+    return () => { alive = false; };
+  }, [format, money]);
+  useEffect(() => () => { (imgs || []).forEach(o => o.blob && URL.revokeObjectURL(o.url)); }, [imgs]);
+  useEffect(() => { setPicked(null); }, [format]);
+  const chosen = (imgs || []).filter(o => !picked || picked.includes(o.key));
+  const fileName = o => `steadwell-${s.year}-${o.key}.png`;
+  const files = () => chosen.filter(o => o.blob).map(o => new File([o.blob], fileName(o), { type: "image/png" }));
+  const canShareFiles = (() => { try { return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [new File([new Blob(["x"])], "x.png", { type: "image/png" })] })); } catch { return false; } })();
+  const save = () => {
+    chosen.forEach((o, i) => setTimeout(() => { const a = document.createElement("a"); a.href = o.url; a.download = fileName(o); document.body.appendChild(a); a.click(); a.remove(); }, i * 350));
+    if (chosen.length) toast(chosen.length === 1 ? "Image saved" : `${chosen.length} images saved`);
+  };
+  const share = async () => {
+    const f = files();
+    if (!f.length) return;
+    if (!canShareFiles) { save(); return; }
+    setBusy(true);
+    try { await navigator.share({ files: f, title: `Our ${s.year} at home`, text: `Our home's ${s.year}, kept with Steadwell. trysteadwell.app` }); }
+    catch (e) { if (e && e.name !== "AbortError") save(); }
+    finally { setBusy(false); }
+  };
+  const togglePick = k => setPicked(p => { const cur = p || (imgs || []).map(o => o.key); const next = cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k]; return next.length ? next : cur; });
+  return (
+    <div className="overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal yir-modal" role="dialog" aria-modal="true" aria-label="Share your year">
+        <div className="modal-handle" />
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: ".75rem", padding: "1rem 1.25rem", borderBottom: "1px solid var(--stone)" }}>
+          <button className="btn btn-ghost btn-sm" onClick={onBack} style={{ minHeight: 40 }}>← Back</button>
+          <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.25rem", fontWeight: 600 }}>Share your year</div>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close" style={{ minWidth: 40, minHeight: 40 }}>✕</button>
+        </div>
+        <div className="modal-body" style={{ display: "grid", gap: "1rem" }}>
+          <div role="group" aria-label="Image size" style={{ display: "flex", background: "var(--cream2)", borderRadius: 12, padding: 4 }}>
+            {[["story", "Story"], ["post", "Post"]].map(([k, l]) => (
+              <button key={k} type="button" aria-pressed={format === k} onClick={() => setFormat(k)} style={{ flex: 1, minHeight: 40, border: 0, borderRadius: 9, cursor: "pointer", fontFamily: "inherit", fontSize: ".9rem", fontWeight: format === k ? 700 : 600, background: format === k ? "var(--white)" : "transparent", color: format === k ? "var(--dark)" : "#5E574F", boxShadow: format === k ? "0 1px 3px rgba(0,0,0,.08)" : "none" }}>{l}</button>
+            ))}
+          </div>
+          <div data-testid="yir-thumbs" style={{ display: "flex", gap: ".7rem", overflowX: "auto", padding: "5px 4px 6px" }}>
+            {!imgs && specs.map(sp => <div key={sp.key} style={{ flexShrink: 0, width: format === "story" ? 112 : 160, aspectRatio: `${sp.w}/${sp.h}`, borderRadius: 12, background: "var(--cream2)" }} />)}
+            {imgs && imgs.map(o => {
+              const on = !picked || picked.includes(o.key);
+              return (
+                <button key={o.key} type="button" onClick={() => togglePick(o.key)} aria-pressed={on} aria-label={`${o.label}${on ? ", included" : ", not included"}`} style={{ flexShrink: 0, border: 0, padding: 0, background: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 6, fontFamily: "inherit" }}>
+                  <img src={o.url} alt="" style={{ width: format === "story" ? 112 : 160, borderRadius: 12, display: "block", outline: on ? "2px solid var(--rust)" : "2px solid transparent", outlineOffset: 2, opacity: on ? 1 : .45 }} />
+                  <span style={{ fontSize: ".74rem", fontWeight: 600, color: "#5E574F" }}>{on ? "✓ " : ""}{o.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: ".8rem", color: "#5E574F", marginTop: "-.4rem" }}>{format === "story" ? "Tap an image to leave it out." : "One image for a feed post."} Your address is never on them.</div>
+          {canMoney && (
+            <label style={{ display: "flex", alignItems: "center", gap: ".75rem", padding: ".75rem .9rem", border: "1px solid var(--stone)", borderRadius: 12, cursor: "pointer", textTransform: "none", letterSpacing: "normal", margin: 0, color: "var(--dark)" }}>
+              <span style={{ flex: 1 }}>
+                <span style={{ display: "block", fontWeight: 700, fontSize: ".9rem", color: "var(--dark)" }}>Show the change in spending</span>
+                <span style={{ display: "block", fontWeight: 400, fontSize: ".78rem", color: "#5E574F", marginTop: 2 }}>Adds “{Math.abs(s.trend)}% {s.trend < 0 ? "less spent" : "more invested"} than last year”. Never the total.</span>
+              </span>
+              <input type="checkbox" checked={money} onChange={e => setMoney(e.target.checked)} style={{ appearance: "auto", WebkitAppearance: "checkbox", width: 22, height: 22, minHeight: 0, padding: 0, margin: 0, border: 0, flexShrink: 0, accentColor: "var(--pine)" }} />
+            </label>
+          )}
+        </div>
+        <div className="modal-footer" style={{ flexWrap: "wrap" }}>
+          <button className="btn btn-ghost" onClick={save} disabled={!imgs || !chosen.length}>Save {chosen.length === 1 ? "image" : "images"}</button>
+          {canShareFiles && <button className="btn btn-primary" onClick={share} disabled={!imgs || !chosen.length || busy}>Share</button>}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -21592,7 +22096,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const chartYr = selYear === "all" ? yr : Number(selYear);
   const pickYear = (y) => { setYearSel(y === String(yr) ? "cur" : y); setCatF("All"); setTypeF("All"); setMonthPref({}); };
   // Year in review: opens for the selected year; in January a banner offers last year's.
-  const reviewSummary = reviewYear ? buildYearSummary({ year: reviewYear, items: allExpenseItems, tasks, serviceLogs }) : null;
+  const reviewSummary = reviewYear ? buildYearSummary({ year: reviewYear, items: allExpenseItems, tasks, serviceLogs, assets: warranties }) : null;
   const lastYearStr = String(yr - 1);
   const showJanBanner = new Date().getMonth() === 0 && yearsWithData.includes(lastYearStr) && !bannerGone.includes(lastYearStr);
   const dismissBanner = () => { const next = [...bannerGone, lastYearStr]; setBannerGone(next); try { localStorage.setItem(BANNER_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ } };
@@ -21790,7 +22294,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         ))}
       </div>
 
-      {reviewSummary && <YearReviewModal year={reviewYear} summary={reviewSummary} items={allExpenseItems} projects={projects} address={propertyAddress} onClose={()=>setReviewYear(null)} toast={toast}/>}
+      {reviewSummary && <YearReviewModal year={reviewYear} summary={reviewSummary} items={allExpenseItems} projects={projects} address={propertyAddress} onClose={()=>setReviewYear(null)} toast={toast} onReviewTasks={onNavigate ? ()=>onNavigate("tasks") : null}/>}
 
       {/* ══════════════════════════════════════════════════════════════
           EXPENSES VIEW
