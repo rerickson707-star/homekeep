@@ -15688,33 +15688,74 @@ function taskFormPayload(d) {
 // Everything that follows a task being completed (the next repeat, the service history entry, the spending entry) and Undo for it.
 // Shared by the Tasks tab and the asset page so a task completed in either place does the same things.
 function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, toast }) {
+  // When completing a task would add a second service entry or a second charge for it, ask first instead of refusing.
+  // Closing the question keeps one entry, the safe choice.
+  const [dupAsk, setDupAsk] = useState(null);   // { title, text, keep, add, resolve }
+  const askDup = (q) => new Promise(resolve => setDupAsk({ ...q, resolve }));
+  const answerDup = (v) => { setDupAsk(cur => { cur?.resolve(v); return null; }); };
+  // Drawn above everything, including a task form that may still be open behind it.
+  const completionPrompt = dupAsk ? (
+    <div className="overlay" style={{ zIndex: 1200 }} onClick={e => e.target === e.currentTarget && answerDup("keep")}>
+      <div className="modal" role="alertdialog" aria-modal="true" aria-labelledby="dup-ask-t" aria-describedby="dup-ask-d">
+        <div className="modal-handle" />
+        <div className="modal-hdr">
+          <span className="modal-title" id="dup-ask-t">{dupAsk.title}</span>
+          <button className="btn btn-ghost btn-sm" aria-label="Close" onClick={() => answerDup("keep")}>✕</button>
+        </div>
+        <div className="modal-body"><p data-testid="dup-ask" id="dup-ask-d" style={{ marginTop: 0 }}>{dupAsk.text}</p></div>
+        <div className="modal-footer" style={{ flexWrap: "wrap" }}>
+          <button className="btn btn-ghost" onClick={() => answerDup("keep")}>{dupAsk.keep}</button>
+          <button className="btn btn-primary" onClick={() => answerDup("add")}>{dupAsk.add}</button>
+        </div>
+      </div>
+    </div>
+  ) : null;
   // A completed task's cost counts toward the home's spending as an expense (so the dashboard, Money tab and exports all include it).
   // Tasks linked to an asset already count through their auto service log, and service-created tasks through that log, so they are skipped here.
   const spendMarker = (id) => "Task #" + id + " (completed)";
+  const spendMarkerAgain = (id) => "Task #" + id + " (completed again)";
   const spendCounts = (t) => Number(t?.cost) > 0 && !t.asset_id && !(t.notes?.startsWith("[Service]") || t.notes?.startsWith("[Auto-created from service"));
   const spendRow = (t) => ({ description: t.title, amount: Number(t.cost), date: localISO(), category: t.category || "Maintenance", vendor: t.vendor || null, notes: spendMarker(t.id) });
-  // Adds or updates the expense for a completed task. Returns "added", "updated" or "" (nothing to do / failed).
-  const logTaskSpend = async (t) => {
-    if (!spendCounts(t)) return "";
+  // Adds or updates the expense for a completed task. Returns { r: "added" | "updated" | "", id }.
+  // `ask`: on a new completion, a charge already in spending for this task is a question (keep one, or add another), not a refusal.
+  const logTaskSpend = async (t, { ask = false } = {}) => {
+    if (!spendCounts(t)) return { r: "" };
     try {
-      const { data: found } = await supabase.from("expenses").select("id").eq("property_id", propertyId).eq("notes", spendMarker(t.id));
+      const { data: found } = await supabase.from("expenses").select("id,date,amount").eq("property_id", propertyId).in("notes", [spendMarker(t.id), spendMarkerAgain(t.id)]);
       const { description, amount, category, vendor } = spendRow(t);
+      if (found && found.length && ask) {
+        const last = [...found].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))[0];
+        const v = await askDup({
+          title: "Add this charge again?",
+          text: `${fmt$(t.cost)} for “${t.title}” is already in your spending${last?.date ? ` (${fmtD(String(last.date).slice(0, 10))})` : ""}. If this was a new visit or a new purchase, add it again. Otherwise keep the one charge.`,
+          keep: "Keep one charge", add: "Add it again",
+        });
+        if (v === "add") {
+          const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t), notes: spendMarkerAgain(t.id), user_id: userId, property_id: propertyId }]).select();
+          if (error || !data?.[0]) return { r: "" };
+          setExpenses(prev => [...prev, data[0]]);
+          return { r: "added", id: data[0].id };
+        }
+      }
       if (found && found.length) {
         const { error } = await supabase.from("expenses").update({ description, amount, category, vendor }).eq("id", found[0].id).eq("property_id", propertyId);
-        if (error) return "";
+        if (error) return { r: "" };
         setExpenses(prev => prev.map(e => e.id === found[0].id ? { ...e, description, amount, category, vendor } : e));
-        return "updated";
+        return { r: "updated" };
       }
       const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t), user_id: userId, property_id: propertyId }]).select();
-      if (error || !data?.[0]) return "";
+      if (error || !data?.[0]) return { r: "" };
       setExpenses(prev => [...prev, data[0]]);
-      return "added";
-    } catch { return ""; }
+      return { r: "added", id: data[0].id };
+    } catch { return { r: "" }; }
   };
-  const removeTaskSpend = async (taskId) => {
+  // Putting a task back takes all of its charges out of spending. Undo of one completion removes only what it added (by id).
+  const removeTaskSpend = async (taskId, onlyId = null) => {
     try {
-      const { error } = await supabase.from("expenses").delete().eq("property_id", propertyId).eq("notes", spendMarker(taskId));
-      if (!error) setExpenses(prev => prev.filter(e => e.notes !== spendMarker(taskId)));
+      const marks = [spendMarker(taskId), spendMarkerAgain(taskId)];
+      const q = supabase.from("expenses").delete().eq("property_id", propertyId);
+      const { error } = onlyId ? await q.eq("id", onlyId) : await q.in("notes", marks);
+      if (!error) setExpenses(prev => prev.filter(e => onlyId ? e.id !== onlyId : !marks.includes(e.notes)));
     } catch { /* the expense stays; it can be deleted from the Money tab */ }
   };
 
@@ -15767,10 +15808,22 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
         // A service entry already linked to this task means it was logged already (done, put back, done): reuse it, never add a second.
         // A database without the link column (v487 SQL not run yet) falls back to matching the same asset, title and day.
         let already = null;
-        const byLink = await supabase.from("asset_service_log").select("id").eq("property_id",propertyId).eq("task_id",t.id);
+        const byLink = await supabase.from("asset_service_log").select("id,service_date,cost").eq("property_id",propertyId).eq("task_id",t.id);
         if (!byLink.error) already = byLink.data || [];
-        else ({ data: already } = await supabase.from("asset_service_log").select("id").eq("property_id",propertyId).eq("asset_id",t.asset_id).eq("service_date",localISO()).eq("description",t.title).like("notes","Auto-logged from task completion%"));
-        if (!(already && already.length)) {
+        else ({ data: already } = await supabase.from("asset_service_log").select("id,service_date,cost").eq("property_id",propertyId).eq("asset_id",t.asset_id).eq("service_date",localISO()).eq("description",t.title).like("notes","Auto-logged from task completion%"));
+        // An entry for this task is already in the service history: ask whether this was a new visit, instead of refusing.
+        let addAnyway = false;
+        if (already && already.length) {
+          const last = [...already].sort((a, b) => String(b.service_date || "").localeCompare(String(a.service_date || "")))[0];
+          const item = (assets || []).find(w => w.id === t.asset_id)?.item || "This item";
+          const v = await askDup({
+            title: "Add another service entry?",
+            text: `${item} already has a service history entry from this task${last?.service_date ? ` (${fmtD(String(last.service_date).slice(0, 10))}${Number(last.cost) > 0 ? `, ${fmt$(last.cost)}` : ""})` : ""}. If this was a new visit, add another entry${Number(t.cost) > 0 ? ` and its ${fmt$(t.cost)} cost` : ""}. Otherwise keep the one entry.`,
+            keep: "Keep one entry", add: "Add another entry",
+          });
+          addAnyway = v === "add";
+        }
+        if (!(already && already.length) || addAnyway) {
           const logRow = {
             user_id:      userId,
             property_id:  propertyId,
@@ -15792,25 +15845,25 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
       }
 
       // The cost counts toward the home's spending.
-      let spendAdded = false;
+      let spendAdded = false, spendId = null;
       if (spendCounts(t)) {
-        const r = await logTaskSpend(t);
-        if (r) { spendAdded = true; toastMsg += ` · ${fmt$(t.cost)} added to your spending`; }
+        const res = await logTaskSpend(t, { ask: true });
+        if (res.r) { spendAdded = true; spendId = res.r === "added" ? res.id : null; toastMsg += res.r === "added" ? ` · ${fmt$(t.cost)} added to your spending` : ` · ${fmt$(t.cost)} already in your spending`; }
       } else if (t.asset_id && Number(t.cost) > 0 && !isServiceTask && !logFailed && logId) {
         toastMsg += ` · ${fmt$(t.cost)} added to your spending`;
       }
 
-      return { nextId, logId, prevServiced, toastMsg, spendAdded };
+      return { nextId, logId, prevServiced, toastMsg, spendAdded: !!spendId, spendId };
     }
   };
   // The toast after a completion, with Undo: puts the status back and removes anything completion created
   // (the next recurring copy, the auto service log).
   const completionToast = (t, prevStatus, eff) => {
-    const { nextId, logId, prevServiced, toastMsg, spendAdded } = eff;
+    const { nextId, logId, prevServiced, toastMsg, spendAdded, spendId } = eff;
     const undo = async () => {
       await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
       if (nextId) await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
-      if (spendAdded) await removeTaskSpend(t.id);
+      if (spendAdded && spendId) await removeTaskSpend(t.id, spendId);
       setTasks(ts => ts.filter(x=>x.id!==nextId).map(x=>x.id===t.id?{...x,status:prevStatus}:x));
       if (logId) {
         await supabase.from("asset_service_log").delete().eq("id",logId);
@@ -15879,7 +15932,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
     const logOut = merged.asset_id ? await removeTaskLog(merged) : false;
     return logOut ? " · service history entry removed" : "";
   };
-  return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit };
+  return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt };
 }
 
 function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset }) {
@@ -16119,7 +16172,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     setConfirm(null);
   };
 
-  const { runCompletion, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
+  const { runCompletion, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
 
   const toggleStatus = async (t, s) => {
     const {error} = await supabase.from("tasks").update({status:s}).eq("id",t.id).eq("property_id",propertyId);
@@ -16284,6 +16337,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
 
   return (
     <div>
+      {completionPrompt}
       {/* Header */}
       <div className="sh">
         <div>
@@ -18022,7 +18076,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   };
 
   // Completing a task from here does what the Tasks tab does: the service history entry, the next repeat, the spending entry.
-  const { runCompletion, completionToast, syncSpendOnEdit } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
+  const { runCompletion, completionToast, syncSpendOnEdit, completionPrompt } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
   const saveTaskEdit = async () => {
     if (!editingTask) return;
     if (!taskEditData.title?.trim()) { toast("Please enter a task title","error"); return; }
@@ -18267,6 +18321,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
     return (
       <AssetDetailErrorBoundary>
+      {completionPrompt}
       <div className="ad-wrap" style={{display:"flex",flexDirection:"column",height:"100%"}}>
         {/* Top bar */}
         <div className="ad-bar" style={{padding:".7rem 1rem",background:"var(--white)",borderBottom:"1px solid var(--stone)",flexShrink:0}}>
@@ -18873,6 +18928,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
   return (
     <div>
+      {completionPrompt}
       <div className="sh">
         <span className="sh-title">{showRetired ? "Retired assets" : "Assets"}</span>
         <div className="as-actions">
@@ -19452,6 +19508,167 @@ function fcLinked(profile) {
   return rows;
 }
 
+// ── v493: fixed costs added to spending each month ──────────────────────────────────────────────
+// The rows the Fixed costs tab shows: typed costs (less any that Insurance or the home profile already has),
+// costs read from Insurance and the home profile, and property tax from county records when no bill is saved.
+// One function, used by the tab and by the monthly posting, so both always see the same costs.
+function fcBuildRows({ costs = [], profile }) {
+  const realCosts = costs.filter(c => !c.source_ref);
+  const overrides = {}; costs.forEach(c => { if (c.source_ref) overrides[c.source_ref] = c; });
+  const taxRecords = fcTaxRecords(profile);
+  const linkedRaw = fcLinked(profile);
+  const dupes = realCosts.filter(c => linkedRaw.some(l => l.kind === c.kind));
+  const typed = realCosts.filter(c => !dupes.includes(c));
+  const linked = linkedRaw.map(l => { const o = overrides[l.ref]; return { ...l, in_escrow: o ? !!o.in_escrow : dupes.some(d => d.kind === l.kind && d.in_escrow) }; });
+  const out = [...typed, ...linked];
+  if (taxRecords.length > 0 && !realCosts.some(c => c.kind === "property_tax")) {
+    out.push({ id: "link:tax", ref: "tax:records", linked: "records", kind: "property_tax", name: "Property tax", provider: "", amount: taxRecords[0].total, frequency: "yearly", next_due: "", in_escrow: !!(overrides["tax:records"] && overrides["tax:records"].in_escrow), recYear: taxRecords[0].year });
+  }
+  const rows = out.map((r, i) => ({ r, i })).sort((a, b) => (FC_KIND_ORDER.indexOf(a.r.kind) - FC_KIND_ORDER.indexOf(b.r.kind)) || (a.i - b.i)).map(x => x.r);
+  return { rows, realCosts, overrides, dupes, taxRecords, linkedRaw };
+}
+// Expense category for each kind of fixed cost.
+const FC_EXP_CAT = { mortgage: "Home loan", property_tax: "Property tax", home_insurance: "Insurance", flood: "Insurance", other_insurance: "Insurance", hoa: "HOA dues", lawn: "Landscaping", pest: "Pest Control", security: "Security", warranty: "Home warranty", other: "Other" };
+Object.entries({ "Home loan": "🏦", "Property tax": "🏛️", Insurance: "🛡️", "HOA dues": "🏘️", "Home warranty": "📄" }).forEach(([k, v]) => { if (!CAT_ICONS[k]) CAT_ICONS[k] = v; });
+const FC_AUTO_NOTE = "Added from Fixed costs";
+// A stable key per cost, stored on each expense it adds. Property tax has one key per home, because the cost row is
+// replaced whenever a new tax bill is saved; the key must not change with it.
+const fcRefOf = r => r.kind === "property_tax" ? "property_tax" : r.ref ? `${r.kind}:${r.ref}` : `${r.kind}:fc:${r.id}`;
+const fcStateOf = (r, overrides) => r.ref ? (overrides[r.ref] || null) : r;
+const fcAutoOn = (r, overrides) => { const s = fcStateOf(r, overrides); return !s || s.auto_post !== false; };
+// Which payments a cost has made by `today`: from `start`, after the last one already added (by month, or by year for yearly costs).
+// Escrowed costs are inside the loan payment, so they add nothing of their own. A yearly cost needs its due date.
+const fcPeriodKey = (iso, freq) => freq === "yearly" ? String(iso).slice(0, 4) : String(iso).slice(0, 7);
+function fcDueDates(r, { start, after, today }) {
+  if (!r || r.in_escrow) return [];
+  if (!(Number(r.amount) > 0)) return [];
+  const nd = /^\d{4}-\d{2}-\d{2}$/.test(String(r.next_due || "").slice(0, 10)) ? String(r.next_due).slice(0, 10) : null;
+  if (r.frequency === "yearly" && !nd) return [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(start || ""))) return [];
+  const step = r.frequency === "yearly" ? 12 : r.frequency === "quarterly" ? 3 : 1;
+  const day = nd ? +nd.slice(8, 10) : 1;
+  const am = nd ? +nd.slice(5, 7) - 1 : +start.slice(5, 7) - 1;
+  const y0 = +start.slice(0, 4), m0 = +start.slice(5, 7) - 1;
+  const out = [];
+  for (let k = 0; k < 600; k++) {
+    const mi = m0 + k, yy = y0 + Math.floor(mi / 12), mm = mi % 12;
+    if (`${yy}-${String(mm + 1).padStart(2, "0")}-01` > today) break;
+    if ((((mm - am) % step) + step) % step !== 0) continue;
+    const dim = new Date(yy, mm + 1, 0).getDate();
+    const iso = `${yy}-${String(mm + 1).padStart(2, "0")}-${String(Math.min(day, dim)).padStart(2, "0")}`;
+    if (iso > today || iso < start) continue;
+    if (after && fcPeriodKey(iso, r.frequency) <= fcPeriodKey(after, r.frequency)) continue;
+    out.push(iso);
+  }
+  return out;
+}
+const fcMaxIso = (...l) => l.filter(Boolean).map(x => String(x).slice(0, 10)).sort().pop() || null;
+// Adds every fixed-cost payment that has come due and is not in Expenses yet. Safe to run any number of times and
+// from two devices at once: each payment has one row per cost per month (a unique key in the database), each cost
+// remembers the last payment it added, and a payment someone deleted is never added again.
+async function fcPostDue({ userId, propertyId, profile, expenses = [], today = localISO() }) {
+  const probe = await Promise.all([
+    supabase.from("fixed_costs").select("id,posted_through,auto_post,started_on").eq("property_id", propertyId).limit(1),
+    supabase.from("expenses").select("id,fixed_ref,fixed_period").eq("property_id", propertyId).limit(1),
+  ]);
+  if (probe[0].error || probe[1].error) return { ready: false, added: [], rows: [] };   // database update not run yet
+  const { data: costs, error } = await supabase.from("fixed_costs").select("*").eq("property_id", propertyId);
+  if (error) return { ready: true, added: [], rows: [], error };
+  const { rows, overrides, realCosts } = fcBuildRows({ costs: costs || [], profile });
+  const lastByRef = {}, lastByKind = {};
+  expenses.forEach(e => { if (!e.fixed_ref) return; const d = String(e.date || "").slice(0, 10); lastByRef[e.fixed_ref] = fcMaxIso(lastByRef[e.fixed_ref], d); if (e.fixed_ref.includes(":fc:")) { const k = e.fixed_ref.split(":")[0]; lastByKind[k] = fcMaxIso(lastByKind[k], d); } });
+  const monthStart = today.slice(0, 8) + "01";
+  const added = [];
+  for (const r of rows) {
+    if (!fcAutoOn(r, overrides)) continue;
+    const ref = fcRefOf(r);
+    const state = fcStateOf(r, overrides);
+    let start, after;
+    if (!r.ref) {
+      // A typed cost starts from "Paying since", else the day it was added, and never earlier than January of the year it was added.
+      const created = String(r.created_at || today).slice(0, 10);
+      start = fcMaxIso(r.started_on || created, created.slice(0, 4) + "-01-01");
+      after = fcMaxIso(r.posted_through, lastByRef[ref]);
+    } else if (state && (state.started_on || state.posted_through)) {
+      start = String(state.started_on || monthStart).slice(0, 10);
+      after = fcMaxIso(state.posted_through, lastByRef[ref]);
+    } else {
+      // A cost read from Insurance or the home profile starts the month it is first seen. If a typed-in cost of the same
+      // kind added payments before (it is now skipped as a duplicate), carry on after them so a month is never added twice.
+      // Only typed-in costs count here: two policies of the same kind from Insurance never hold each other back.
+      start = monthStart;
+      const typedSame = realCosts.filter(c => c.kind === r.kind).map(c => c.posted_through);
+      after = fcMaxIso(...typedSame, lastByRef[ref], lastByKind[r.kind]);
+    }
+    const dates = fcDueDates(r, { start, after, today });
+    let inserted = [];
+    if (dates.length) {
+      const payload = dates.map(d => ({ user_id: userId, property_id: propertyId, description: r.name || fcKindOf(r).label, amount: fcR2(Number(r.amount)), date: d, category: FC_EXP_CAT[r.kind] || "Other", vendor: r.provider || null, notes: FC_AUTO_NOTE, fixed_ref: ref, fixed_period: d.slice(0, 7) }));
+      const res = await supabase.from("expenses").upsert(payload, { onConflict: "property_id,fixed_ref,fixed_period", ignoreDuplicates: true }).select();
+      if (res.error) { console.error("Fixed cost posting error:", res.error.message); continue; }
+      inserted = res.data || [];
+      added.push(...inserted);
+    }
+    const through = dates.length ? dates[dates.length - 1] : null;
+    // Remember where this cost is up to (and, for a cost read from elsewhere, when it started).
+    if (!r.ref) {
+      if (through && through !== r.posted_through) await supabase.from("fixed_costs").update({ posted_through: through }).eq("id", r.id);
+    } else if (!state || through || !state.started_on) {
+      // The first time, `after` may come from a typed cost of the same kind: save it, so later runs never go back over those months.
+      const keep = through || (!state || !state.started_on ? after : null);
+      await supabase.from("fixed_costs").upsert([{ user_id: userId, property_id: propertyId, source_ref: r.ref, kind: r.kind, name: r.name, amount: 0, frequency: "yearly", in_escrow: !!r.in_escrow, started_on: start, ...(keep ? { posted_through: keep } : {}) }], { onConflict: "property_id,source_ref" });
+    }
+  }
+  return { ready: true, added, rows, overrides };
+}
+// Hand-logged expenses that look like the same payment as a fixed cost (same amount within 2% and a matching name,
+// company or category, in the last 12 months). Shown on the cost so the person can stop one of them.
+function fcLikelyManual(r, expenses = [], today = localISO()) {
+  const per = Number(r.amount) || 0; if (per <= 0 || r.in_escrow) return [];
+  const from = String(Number(today.slice(0, 4)) - 1) + today.slice(4);
+  const words = [r.name, r.provider, fcKindOf(r).label, FC_EXP_CAT[r.kind]].filter(Boolean).map(s => String(s).toLowerCase());
+  return expenses.filter(e => !e.fixed_ref && !e.project_id && String(e.date || "") >= from && Math.abs(Number(e.amount || 0) - per) <= per * 0.02 &&
+    words.some(w => [e.description, e.vendor, e.category].some(x => x && (String(x).toLowerCase().includes(w) || w.includes(String(x).toLowerCase())) && String(x).length >= 3)));
+}
+// Check-ins: a few times a year, ask whether the fixed costs are still right.
+function fcCheckIns(rows, today = localISO()) {
+  const y = today.slice(0, 4), mon = +today.slice(5, 7);
+  const out = [];
+  const auto = rows.filter(r => Number(r.amount) > 0);
+  if (!auto.length) return out;
+  if (mon === 1) out.push({ key: `jan-${y}`, title: "New year, new numbers?", text: "Loan payments often change in January after the lender's yearly escrow review, and HOA dues often go up. Check that this year's amounts are right.", action: "fixed" });
+  const tax = rows.find(r => r.kind === "property_tax");
+  if ((mon === 10 || mon === 11) && tax) out.push({ key: `tax-${y}`, title: "New property tax bills are coming out", text: "Most counties send the new bill in the fall. Add it so your property tax amount and due date are right.", action: "tax" });
+  rows.filter(r => r.linked === "insurance" && r.next_due).forEach(r => {
+    const d = Math.round((new Date(String(r.next_due).slice(0, 10) + "T12:00:00") - new Date(today + "T12:00:00")) / 86400000);
+    if (d >= -14 && d <= 30) out.push({ key: `ins-${r.ref}-${String(r.next_due).slice(0, 10)}`, title: `${r.name} ${d >= 0 ? "renews" : "renewed"} ${fcDay(String(r.next_due).slice(0, 10))}`, text: "Did the price change? Update it in Insurance so your spending stays right.", action: "insurance" });
+  });
+  auto.filter(r => r.frequency === "yearly" && !r.in_escrow && !String(r.next_due || "").trim() && r.kind !== "property_tax").forEach(r => out.push({ key: `due-${fcRefOf(r)}`, title: `When is ${r.name} due?`, text: "Add its due date and Steadwell adds the payment to your spending when it comes due.", action: r.linked === "insurance" ? "insurance" : "fixed" }));
+  if (tax && !tax.in_escrow && !String(tax.next_due || "").trim()) out.push({ key: "due-property_tax", title: "Add your property tax bill", text: "With the bill's amount and due date, Steadwell adds the payment to your spending when it comes due.", action: "tax" });
+  return out;
+}
+function FcCheckInCards({ items, propertyId, onAction }) {
+  const KEY = `sw_fc_ci_${propertyId}`;
+  const [gone, setGone] = useState(() => { try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { return []; } });
+  const show = items.filter(i => !gone.includes(i.key));
+  if (!show.length) return null;
+  const done = k => { const next = [...gone, k]; setGone(next); try { localStorage.setItem(KEY, JSON.stringify(next.slice(-60))); } catch { /* storage unavailable */ } };
+  return (
+    <div data-testid="fc-checkins" style={{ display: "grid", gap: ".6rem", marginBottom: ".9rem" }}>
+      {show.slice(0, 2).map(i => (
+        <div key={i.key} role="status" style={{ display: "flex", alignItems: "center", gap: ".75rem", flexWrap: "wrap", background: "var(--warn-bg)", border: "1px solid var(--stone)", borderRadius: 14, padding: ".8rem 1rem" }}>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <div style={{ fontWeight: 700, fontSize: ".92rem" }}>{i.title}</div>
+            <div style={{ fontSize: ".82rem", color: "#5E574F", marginTop: 2 }}>{i.text}</div>
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => done(i.key)}>Looks right</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => { done(i.key); onAction(i.action); }}>Update</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const FC_SCAN_ERRORS = {
   plan_required: "Tax bill scanning is included with Plus and Pro. You can still type the numbers in.",
   limit_reached: "You've used today's tax bill scans. Try again tomorrow, or type the numbers in.",
@@ -19488,7 +19705,7 @@ function FcCheck({ checked, onChange, label, help }) {
 }
 
 // ── Add / edit a fixed cost ──────────────────────────────────────────────────
-function FixedCostForm({ data, onChange, onPickTax, onPickInsurance }) {
+function FixedCostForm({ data, onChange, onPickTax, onPickInsurance, auto = false }) {
   const f = (k, v) => onChange({ ...data, [k]: v });
   const kind = FC_KINDS[data.kind] ? data.kind : "other";
   const defaultNames = Object.values(FC_KINDS).map(x => x.label);
@@ -19524,6 +19741,16 @@ function FixedCostForm({ data, onChange, onPickTax, onPickInsurance }) {
           <FcCheck checked={!!data.in_escrow} onChange={v => f("in_escrow", v)} label="My lender pays this from my mortgage escrow"
             help="Steadwell still keeps the details, but counts it once so your total is not doubled." />
         </div>
+      )}
+      {auto && (
+        <div className="field s2">
+          <FcCheck checked={data.auto_post !== false} onChange={v => f("auto_post", v)} label="Add each payment to my spending"
+            help={data.in_escrow ? "Paid from escrow, so it is already inside your loan payment and adds nothing of its own." : data.frequency === "yearly" && !data.next_due ? "Add the due date above so Steadwell knows when to add it." : "Steadwell adds it to Expenses on each due date, so your totals and year in review include it."} />
+        </div>
+      )}
+      {auto && data.auto_post !== false && !data.posted && (
+        <div className="field s2"><label htmlFor="fc-since">Paying since (optional)</label><input id="fc-since" type="date" value={data.started_on || ""} onChange={e => f("started_on", e.target.value)} />
+          <span className="fc-quiet" style={{ display: "block", fontSize: ".78rem", marginTop: 4 }}>Payments are added from this date, back to January of the year you add the cost. Leave it empty to start from today.</span></div>
       )}
       <p className="field s2 fc-priv">Steadwell never asks for loan numbers, account numbers or logins. Just the amount and the date.</p>
     </div>
@@ -19921,7 +20148,7 @@ function TaxScreen({ bills, costs, history, planData, onUpgrade, onBack, onAdd, 
 }
 
 // ── The Fixed costs tab ──────────────────────────────────────────────────────
-function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilities, bills, expenses, serviceLogs = [], yr, onOpenUtilities, pendingAdd, onPendingAddHandled, profile, onOpenInsurance, onOpenProfile }) {
+function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilities, bills, expenses, setExpenses, serviceLogs = [], yr, onOpenUtilities, pendingAdd, onPendingAddHandled, profile, onOpenInsurance, onOpenProfile, fcReady = false, onCostsChanged }) {
   const [costs, setCosts] = useState([]);
   const [taxBills, setTaxBills] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -19953,30 +20180,24 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
   }, [userId, propertyId]);
 
   // Rows with a source_ref only remember the escrow tick for a cost that lives in Insurance. They are never costs themselves.
-  const realCosts = useMemo(() => costs.filter(c => !c.source_ref), [costs]);
-  const overrides = useMemo(() => { const m = {}; costs.forEach(c => { if (c.source_ref) m[c.source_ref] = c; }); return m; }, [costs]);
-  const taxRecords = useMemo(() => fcTaxRecords(profile), [profile]);
-  const linkedRaw = useMemo(() => fcLinked(profile), [profile]);
-  // A cost typed in by hand that Insurance or the home profile already has is skipped, so nothing is counted twice.
-  const dupes = useMemo(() => realCosts.filter(c => linkedRaw.some(l => l.kind === c.kind)), [realCosts, linkedRaw]);
-  const rows = useMemo(() => {
-    const typed = realCosts.filter(c => !dupes.includes(c));
-    const linked = linkedRaw.map(l => {
-      const o = overrides[l.ref];
-      return { ...l, in_escrow: o ? !!o.in_escrow : dupes.some(d => d.kind === l.kind && d.in_escrow) };
-    });
-    const out = [...typed, ...linked];
-    if (taxRecords.length > 0 && !realCosts.some(c => c.kind === "property_tax")) {
-      out.push({ id: "link:tax", ref: "tax:records", linked: "records", kind: "property_tax", name: "Property tax", provider: "", amount: taxRecords[0].total, frequency: "yearly", next_due: "", in_escrow: false, recYear: taxRecords[0].year });
-    }
-    return out.map((r, i) => ({ r, i })).sort((a, b) => (FC_KIND_ORDER.indexOf(a.r.kind) - FC_KIND_ORDER.indexOf(b.r.kind)) || (a.i - b.i)).map(x => x.r);
-  }, [realCosts, dupes, linkedRaw, overrides, taxRecords]);
+  // The same rows the monthly posting uses (fcBuildRows), so the tab and Expenses always agree.
+  const { rows, realCosts, overrides, dupes, taxRecords } = useMemo(() => fcBuildRows({ costs, profile }), [costs, profile]);
   const linkRow = linkId ? rows.find(r => r.id === linkId) || null : null;
+  // Tell the app when costs change, so payments that are now due are added to Expenses right away.
+  const firstCosts = useRef(true);
+  useEffect(() => { if (!loaded) return; if (firstCosts.current) { firstCosts.current = false; return; } onCostsChanged?.(); }, [costs, loaded]);
 
   const saveEscrowFor = async (l, v) => {
     const { data, error } = await supabase.from("fixed_costs").upsert([{ user_id: userId, property_id: propertyId, source_ref: l.ref, kind: l.kind, name: l.name, amount: 0, frequency: "yearly", in_escrow: v }], { onConflict: "property_id,source_ref" }).select().single();
     if (error || !data) throw error || new Error("no row");
     setCosts(prev => prev.some(c => c.id === data.id) ? prev.map(c => c.id === data.id ? data : c) : [...prev, data]);
+  };
+  const setLinkedAuto = async (l, v) => {
+    try {
+      const { data, error } = await supabase.from("fixed_costs").upsert([{ user_id: userId, property_id: propertyId, source_ref: l.ref, kind: l.kind, name: l.name, amount: 0, frequency: "yearly", in_escrow: !!l.in_escrow, auto_post: v }], { onConflict: "property_id,source_ref" }).select().single();
+      if (error || !data) throw error || new Error("no row");
+      setCosts(prev => prev.some(c => c.id === data.id) ? prev.map(c => c.id === data.id ? data : c) : [...prev, data]);
+    } catch (e) { console.error("Auto add save error:", e && e.message); toast("Could not save that change. Try again.", "error"); }
   };
   const setLinkedEscrow = async (l, v) => {
     try { await saveEscrowFor(l, v); } catch (e) { console.error("Escrow save error:", e && e.message); toast("Could not save that change. Try again.", "error"); }
@@ -19997,7 +20218,7 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
     } catch (e) { console.error("Remove duplicates error:", e && e.message); toast("Could not remove them. Try again.", "error"); }
   };
 
-  const openNewCost = kind => setCostModal({ id: null, data: { kind, name: FC_KINDS[kind].label, provider: "", amount: "", frequency: FC_KINDS[kind].freq, next_due: "", in_escrow: false } });
+  const openNewCost = kind => setCostModal({ id: null, data: { kind, name: FC_KINDS[kind].label, provider: "", amount: "", frequency: FC_KINDS[kind].freq, next_due: "", in_escrow: false, started_on: "", auto_post: true } });
   const openTax = bill => setTaxModal({ bill: bill || null });
   useEffect(() => {
     if (!pendingAdd || !loaded) return;
@@ -20012,7 +20233,9 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
     if (!name) { toast("Give this cost a name.", "error"); return; }
     if (amount == null || amount < 0) { toast("Enter the amount.", "error"); return; }
     const kind = FC_KINDS[d.kind] ? d.kind : "other";
-    const row = { kind, name, provider: String(d.provider || "").trim() || null, amount: fcR2(amount), frequency: d.frequency || "monthly", next_due: d.next_due || null, in_escrow: FC_ESCROW_KINDS.includes(kind) ? !!d.in_escrow : false };
+    const row = { kind, name, provider: String(d.provider || "").trim() || null, amount: fcR2(amount), frequency: d.frequency || "monthly", next_due: d.next_due || null, in_escrow: FC_ESCROW_KINDS.includes(kind) ? !!d.in_escrow : false,
+      // "Paying since" can only be set before the first payment is added; after that the added payments are the record.
+      ...(fcReady ? { auto_post: d.auto_post !== false, ...(d.posted ? {} : { started_on: d.started_on || null }) } : {}) };
     setSaving(true);
     const q = costModal.id
       ? supabase.from("fixed_costs").update(row).eq("id", costModal.id).select().single()
@@ -20024,13 +20247,22 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
     setCostModal(null);
     toast(costModal.id ? "Cost updated ✓" : "Cost added ✓");
   };
+  const [removePaid, setRemovePaid] = useState(false);
+  const paidFor = id => { const c = realCosts.find(x => x.id === id); if (!c) return []; const ref = fcRefOf(c); return (expenses || []).filter(e => e.fixed_ref === ref); };
   const deleteCost = async () => {
     const id = costConfirm;
+    const cost = realCosts.find(x => x.id === id);
+    const paid = paidFor(id);
+    if (removePaid && cost && paid.length) {
+      const { error: pe } = await supabase.from("expenses").delete().eq("property_id", propertyId).eq("fixed_ref", fcRefOf(cost));
+      if (pe) { setCostConfirm(null); toast("Could not remove the added payments, so nothing was deleted. Try again.", "error"); return; }
+      setExpenses?.(prev => prev.filter(e => e.fixed_ref !== fcRefOf(cost)));
+    }
     const { error } = await supabase.from("fixed_costs").delete().eq("id", id);
-    setCostConfirm(null);
+    setCostConfirm(null); setRemovePaid(false);
     if (error) { toast("Could not delete this cost. Try again.", "error"); return; }
     setCosts(prev => prev.filter(c => c.id !== id)); setCostModal(null);
-    toast("Cost deleted");
+    toast(removePaid && paid.length ? `Cost and ${paid.length} payment${paid.length === 1 ? "" : "s"} deleted` : "Cost deleted");
   };
   const onTaxSaved = ({ bills: nb, cost }) => {
     setTaxBills(nb);
@@ -20065,7 +20297,8 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
     const d = new Date(); d.setFullYear(d.getFullYear() - 1);
     const from = localISO(d);
     const inRange = v => { const x = String(v || "").slice(0, 10); return x >= from && x <= today; };
-    const exp = (expenses || []).filter(e => !e.project_id && inRange(e.date)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    // Payments added from Fixed costs are already counted as fixed costs above, so they are not repairs.
+    const exp = (expenses || []).filter(e => !e.project_id && !e.fixed_ref && inRange(e.date)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
     // Logged service (a plumber visit, an HVAC tune-up) is repairs and upkeep too, and the dashboard already counts it in total spend
     const svc = (serviceLogs || []).filter(l => inRange(l.service_date)).reduce((s, l) => s + (Number(l.cost) || 0), 0);
     return (exp + svc) / 12;
@@ -20102,10 +20335,21 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
               <button className="btn btn-primary" onClick={saveCost} disabled={saving}>{saving ? "Saving…" : "Save cost"}</button>
             </div>
           )}>
-          <FixedCostForm data={costModal.data} onChange={d => setCostModal(m => ({ ...m, data: d }))} onPickTax={() => { setCostModal(null); openTax(null); }} onPickInsurance={onOpenInsurance ? () => { setCostModal(null); onOpenInsurance(); } : null} />
+          <FixedCostForm auto={fcReady} data={costModal.data} onChange={d => setCostModal(m => ({ ...m, data: d }))} onPickTax={() => { setCostModal(null); openTax(null); }} onPickInsurance={onOpenInsurance ? () => { setCostModal(null); onOpenInsurance(); } : null} />
         </Modal>
       )}
-      {costConfirm && <Confirm message="This fixed cost will be permanently deleted." onConfirm={deleteCost} onCancel={() => setCostConfirm(null)} />}
+      {costConfirm && (() => {
+        const paid = paidFor(costConfirm);
+        if (!paid.length) return <Confirm message="This fixed cost will be permanently deleted." onConfirm={deleteCost} onCancel={() => { setCostConfirm(null); setRemovePaid(false); }} />;
+        return (
+          <Modal title="Delete this fixed cost?" onClose={() => { setCostConfirm(null); setRemovePaid(false); }}
+            footer={(<div className="modal-footer"><button className="btn btn-ghost" onClick={() => { setCostConfirm(null); setRemovePaid(false); }}>Cancel</button><button className="btn btn-primary" style={{ background: "var(--red)" }} onClick={deleteCost}>Delete</button></div>)}>
+            <p style={{ marginTop: 0 }}>The cost will be permanently deleted and no more payments will be added.</p>
+            <FcCheck checked={removePaid} onChange={setRemovePaid} label={`Also delete the ${paid.length} payment${paid.length === 1 ? "" : "s"} it added to Expenses`}
+              help={removePaid ? "Your totals and year in review will no longer include them." : "Leave this off to keep them as a record of what you paid."} />
+          </Modal>
+        );
+      })()}
       {dupeConfirm && <Confirm message={`${fcJoin(dupes.map(d => d.name))} will be deleted from your typed-in costs. The linked version stays.`} onConfirm={removeDupes} onCancel={() => setDupeConfirm(false)} />}
       {linkRow && linkRow.linked !== "records" && (() => {
         const fromIns = linkRow.linked === "insurance";
@@ -20129,6 +20373,10 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
             {FC_ESCROW_KINDS.includes(linkRow.kind) && (
               <FcCheck checked={!!linkRow.in_escrow} onChange={v => setLinkedEscrow(linkRow, v)} label="My lender pays this from my mortgage escrow"
                 help="Steadwell still keeps the details, but counts it once so your total is not doubled." />
+            )}
+            {fcReady && (
+              <FcCheck checked={fcAutoOn(linkRow, overrides)} onChange={v => setLinkedAuto(linkRow, v)} label="Add each payment to my spending"
+                help={linkRow.in_escrow ? "Paid from escrow, so it is already inside your loan payment." : linkRow.frequency === "yearly" && !linkRow.next_due ? "Add the renewal date in Insurance so Steadwell knows when to add it." : "Added to Expenses on each due date, starting this month."} />
             )}
           </Modal>
         );
@@ -20178,12 +20426,20 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
     { k: "services", label: "Services and plans", items: rows.filter(c => fcKindOf(c).group === "services") },
   ].filter(g => g.items.length > 0);
 
+  const manualDupes = fcReady ? rows.filter(r => fcAutoOn(r, overrides)).map(r => ({ r, list: fcLikelyManual(r, expenses, today) })).filter(x => x.list.length > 0) : [];
+  const stopAdding = async r => {
+    if (r.ref) { await setLinkedAuto(r, false); return; }
+    const { data, error } = await supabase.from("fixed_costs").update({ auto_post: false }).eq("id", r.id).select().single();
+    if (error || !data) { toast("Could not save that change. Try again.", "error"); return; }
+    setCosts(prev => prev.map(c => c.id === data.id ? data : c)); toast(`${r.name} will not be added automatically`);
+  };
   return (
     <div className="ut-wrap">
+      {fcReady && <FcCheckInCards items={fcCheckIns(rows, today)} propertyId={propertyId} onAction={a => { if (a === "tax") { latestTax ? setScreen("tax") : openTax(null); } else if (a === "insurance") onOpenInsurance?.(); }} />}
       <div className="ut-sum" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: ".75rem", flexWrap: "wrap" }}>
         <div style={{ minWidth: 0, flex: "1 1 18rem" }}>
           <h2 className="ut-head">Owning this home costs about <b>{fmt$(monthly)}</b> a month.</h2>
-          <p className="ut-sub">That is {fmt$(monthly * 12)} a year across {fcJoin(parts)}. These are estimates based on what you have added.</p>
+          <p className="ut-sub">That is {fmt$(monthly * 12)} a year across {fcJoin(parts)}. These are estimates based on what you have added.{fcReady ? " Each payment is added to your spending in Expenses when it comes due." : ""}</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => openNewCost("mortgage")}>+ Add a fixed cost</button>
       </div>
@@ -20218,7 +20474,7 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
                 ].filter(Boolean).join(" · ");
                 const tag = c.linked === "insurance" ? "From Insurance" : c.linked === "profile" ? "From home details" : isRec ? "County records" : "";
                 return (
-                  <button key={c.id} type="button" className="fc-row" onClick={() => isRec ? openTax(null) : c.linked ? setLinkId(c.id) : isTax ? setScreen("tax") : setCostModal({ id: c.id, data: { kind: c.kind, name: c.name, provider: c.provider || "", amount: c.amount, frequency: c.frequency, next_due: c.next_due || "", in_escrow: !!c.in_escrow, ft: true } })}
+                  <button key={c.id} type="button" className="fc-row" onClick={() => isRec ? openTax(null) : c.linked ? setLinkId(c.id) : isTax ? setScreen("tax") : setCostModal({ id: c.id, data: { kind: c.kind, name: c.name, provider: c.provider || "", amount: c.amount, frequency: c.frequency, next_due: c.next_due || "", in_escrow: !!c.in_escrow, started_on: c.started_on || "", auto_post: c.auto_post !== false, posted: !!c.posted_through, ft: true } })}
                     aria-label={`${c.name}, ${fmt$(fcMonthly(c))} a month.${tag ? " " + tag + "." : ""} ${isRec ? "Add your tax bill" : c.linked ? "Open details" : isTax ? "Open property tax details" : "Edit"}`}>
                     <span className="fc-ico" style={{ background: tone[0], color: tone[1] }}><FcIcon kind={c.kind} /></span>
                     <span className="fc-main">
@@ -20230,6 +20486,12 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
                   </button>
                 );
               })}
+            </div>
+          ))}
+          {manualDupes.map(({ r, list }) => (
+            <div className="fc-dupe" key={"md-" + (r.ref || r.id)} data-testid="fc-manual-dupe">
+              <span>You also logged {r.name} by hand ({list.length} time{list.length === 1 ? "" : "s"} in the last year, most recently {fcDayY(String([...list].sort((a, b) => String(b.date).localeCompare(String(a.date)))[0].date).slice(0, 10))}). Steadwell now adds it each time it is due, so it may be counted twice. Delete the hand-logged ones in Expenses, or stop adding it here.</span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => stopAdding(r)}>Stop adding it</button>
             </div>
           ))}
           {dupes.length > 0 && (
@@ -20755,6 +21017,7 @@ function UtilitiesView({ utilities, bills, yr, onAddBill, onEditBill, onEditUtil
 // One column per month of the year, stacked by where the money went. The four colours are the
 // first four of the checked utilities palette, so colour-blind separation and 3:1 contrast hold.
 const SPEND_SERIES = [
+  { id:"fixed",   name:"Fixed costs", color:"#A9B5AE" },
   { id:"expense", name:"Expenses", color:"#1F7F55" },
   { id:"bill",    name:"Bills",    color:"#C48100" },
   { id:"project", name:"Projects", color:"#3A7CC0" },
@@ -21112,8 +21375,8 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
 // A one-year look at the home's spending, service and tasks: the review window, a spreadsheet,
 // a printable page, and share images (story slides and a summary tile) drawn on a canvas.
 // Everything is read from what the Money tab already has; nothing is stored or changed.
-const yirType = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.project_id ? "project" : "expense";
-const YIR_TYPE_LABEL = { expense:"Expense", project:"Project", service:"Service", bill:"Bill" };
+const yirType = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.fixed_ref ? "fixed" : e.project_id ? "project" : "expense";
+const YIR_TYPE_LABEL = { expense:"Expense", project:"Project", service:"Service", bill:"Bill", fixed:"Fixed cost" };
 const yirYear = d => String(d || "").slice(0, 4);
 const yirCat = e => e.category || (e.project_id ? "Projects" : e._isBill ? "Utilities" : "Uncategorized");
 const yirNote = n => String(n || "").replace(/^Task #\S+ \(completed\)/, "From a completed task");
@@ -21151,21 +21414,33 @@ function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [], asse
   const inYear = items.filter(e => yirYear(e.date) === y);
   const prev = items.filter(e => yirYear(e.date) === String(Number(y) - 1));
   const total = sum(inYear), prevTotal = sum(prev);
+  // Payments added from Fixed costs (loan, tax, insurance, HOA, services) are part of the total, but the story of the
+  // year (categories, busiest month, biggest costs, the share images) is told from upkeep: everything else.
+  const isFixed = e => yirType(e) === "fixed";
+  const upkeep = inYear.filter(e => !isFixed(e)), prevUpkeep = prev.filter(e => !isFixed(e));
+  const fixedL = inYear.filter(isFixed);
+  const upkeepTotal = sum(upkeep), fixedTotal = sum(fixedL), prevUpkeepTotal = sum(prevUpkeep);
+  const anyFixed = fixedL.length > 0 || prev.some(isFixed);
   const byType = {};
-  ["expense", "project", "service", "bill"].forEach(t => { const l = inYear.filter(e => yirType(e) === t); byType[t] = { total: sum(l), count: l.length }; });
+  ["expense", "project", "service", "bill", "fixed"].forEach(t => { const l = inYear.filter(e => yirType(e) === t); byType[t] = { total: sum(l), count: l.length }; });
+  const fixedMap = {};
+  fixedL.forEach(e => { const k = e.description || "Fixed cost"; (fixedMap[k] = fixedMap[k] || { name: k, total: 0, count: 0 }); fixedMap[k].total += Number(e.amount || 0); fixedMap[k].count++; });
+  const fixedCosts = Object.values(fixedMap).sort((a, b) => b.total - a.total);
   const catMap = {};
-  inYear.forEach(e => { const c = yirCat(e); (catMap[c] = catMap[c] || { total: 0, count: 0 }); catMap[c].total += Number(e.amount || 0); catMap[c].count++; });
-  const cats = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([name, v]) => ({ name, ...v, share: total > 0 ? Math.round(v.total / total * 100) : 0 }));
+  upkeep.forEach(e => { const c = yirCat(e); (catMap[c] = catMap[c] || { total: 0, count: 0 }); catMap[c].total += Number(e.amount || 0); catMap[c].count++; });
+  const cats = Object.entries(catMap).sort((a, b) => b[1].total - a[1].total).map(([name, v]) => ({ name, ...v, share: upkeepTotal > 0 ? Math.round(v.total / upkeepTotal * 100) : 0 }));
   const monthOf = (list, i) => sum(list.filter(e => String(e.date).slice(5, 7) === String(i + 1).padStart(2, "0")));
-  const months = Array.from({ length: 12 }, (_, i) => monthOf(inYear, i));
+  const months = Array.from({ length: 12 }, (_, i) => monthOf(inYear, i));          // everything, for the chart's bar height
+  const monthsUpkeep = Array.from({ length: 12 }, (_, i) => monthOf(upkeep, i));    // upkeep only
+  const monthsFixed = Array.from({ length: 12 }, (_, i) => monthOf(fixedL, i));
   const prevMonths = Array.from({ length: 12 }, (_, i) => monthOf(prev, i));
-  const top = Math.max(0, ...months);
-  const busiest = top > 0 ? months.indexOf(top) : -1;
-  const spent = months.map((v, i) => [v, i]).filter(([v]) => v > 0);
+  const top = Math.max(0, ...monthsUpkeep);
+  const busiest = top > 0 ? monthsUpkeep.indexOf(top) : -1;
+  const spent = monthsUpkeep.map((v, i) => [v, i]).filter(([v]) => v > 0);
   const quietest = spent.length > 1 ? spent.sort((a, b) => a[0] - b[0])[0][1] : -1;
   // the biggest single cost in the busiest month, when it explains the month
-  const busiestItem = busiest < 0 ? null : [...inYear].filter(e => Number(String(e.date).slice(5, 7)) === busiest + 1).sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0))[0] || null;
-  const biggest = [...inYear].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 5);
+  const busiestItem = busiest < 0 ? null : [...upkeep].filter(e => Number(String(e.date).slice(5, 7)) === busiest + 1).sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0))[0] || null;
+  const biggest = [...upkeep].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 5);
   const visits = serviceLogs.filter(l => yirYear(l.service_date) === y);
   const assetName = id => (assets.find(a => a.id === id) || {}).item || "";
   const careMap = {};
@@ -21194,7 +21469,7 @@ function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [], asse
   const receipts = inYear.filter(e => e.file_url).length + done.reduce((n, t) => n + fileCount(t.attachments), 0) + visits.reduce((n, l) => n + fileCount(l.attachments), 0);
   const schedules = new Set(tasks.filter(t => t.series_id && t.recur_mode === "fixed").map(t => t.series_id)).size;
   const nextYearTasks = listed.filter(t => t.status !== "Completed" && Number(yirYear(t.due_date)) > Number(y)).length;
-  const serviceShare = total > 0 ? byType.service.total / total : 0, projectShare = total > 0 ? byType.project.total / total : 0;
+  const serviceShare = upkeepTotal > 0 ? byType.service.total / upkeepTotal : 0, projectShare = upkeepTotal > 0 ? byType.project.total / upkeepTotal : 0;
   const typeKey = done.length >= 5 && diy.length / done.length >= 0.6 ? "diy"
     : projectShare >= 0.3 ? "upgrader"
     : visits.length >= 6 || serviceShare >= 0.3 ? "fixer"
@@ -21209,8 +21484,12 @@ function buildYearSummary({ year, items = [], tasks = [], serviceLogs = [], asse
   if (schedules >= 1) badges.push({ n: String(schedules), t: schedules === 1 ? "repeating schedule" : "repeating schedules" });
   const curYear = Number(y) === new Date().getFullYear();
   return {
-    year: y, total, prevTotal, trend: prevTotal > 0 ? Math.round((total - prevTotal) / prevTotal * 100) : null,
-    count: inYear.length, byType, cats, months, prevMonths, busiest, quietest, busiestItem,
+    year: y, total, prevTotal,
+    // Year-over-year change compares like with like: once fixed costs are in either year, it compares upkeep only,
+    // so a loan added this year does not show up as "spending went up".
+    trend: anyFixed ? (prevUpkeepTotal > 0 ? Math.round((upkeepTotal - prevUpkeepTotal) / prevUpkeepTotal * 100) : null) : (prevTotal > 0 ? Math.round((total - prevTotal) / prevTotal * 100) : null),
+    trendBase: anyFixed ? "upkeep" : "total", upkeepTotal, prevUpkeepTotal, fixedTotal, fixedCosts, anyFixed,
+    count: inYear.length, byType, cats, months, monthsUpkeep, monthsFixed, prevMonths, busiest, quietest, busiestItem,
     avgMonth: total / (curYear ? new Date().getMonth() + 1 : 12), biggest,
     visits: visits.length, assetsServiced: linkedCare.length, care, mvp, runnerUp, mvpMonths,
     tasksDone: done.length, diyDone: diy.length, topDiy: topDiy && topDiy[1] >= 2 ? { title: topDiy[0], n: topDiy[1] } : null,
@@ -21237,10 +21516,10 @@ function yearReviewCsv({ year, items = [], projects = [] }) {
 // One sentence that explains the busiest month, when one cost explains it.
 const yirBusiestLine = s => {
   if (s.busiest < 0) return "";
-  const m = MONTH_NAMES[s.busiest], amt = s.months[s.busiest];
+  const m = MONTH_NAMES[s.busiest], amt = (s.monthsUpkeep || s.months)[s.busiest];
   const it = s.busiestItem;
-  if (it && Number(it.amount || 0) >= amt * 0.4 && s.cats.length > 0) return `${m} was the busiest month, mostly ${fmt$(it.amount)} for ${String(it.description || "one item").replace(/\.$/, "")}.`;
-  return `${m} was the busiest month, at ${fmt$(amt)}.`;
+  if (it && Number(it.amount || 0) >= amt * 0.4 && s.cats.length > 0) return `${m} was the busiest month${s.anyFixed ? " for upkeep" : ""}, mostly ${fmt$(it.amount)} for ${String(it.description || "one item").replace(/\.$/, "")}.`;
+  return `${m} was the busiest month${s.anyFixed ? " for upkeep" : ""}, at ${fmt$(amt)}.`;
 };
 function yearReviewHtml({ summary: s, address, projects = [] }) {
   const esc = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -21254,9 +21533,11 @@ function yearReviewHtml({ summary: s, address, projects = [] }) {
   const nice = maxM <= 500 ? 500 : maxM <= 1000 ? 1000 : maxM <= 2000 ? 2000 : maxM <= 5000 ? 5000 : Math.ceil(maxM / 5000) * 5000;
   const CH = 150, colW = 48, bw = hasPrev ? 18 : 26;
   const bars = s.months.map((v, i) => {
-    const x = 60 + i * colW, h26 = Math.round(v / nice * CH), h25 = hasPrev ? Math.round(s.prevMonths[i] / nice * CH) : 0;
+    const x = 60 + i * colW, hf = Math.round(s.monthsFixed[i] / nice * CH), hu = Math.round(s.monthsUpkeep[i] / nice * CH), h25 = hasPrev ? Math.round(s.prevMonths[i] / nice * CH) : 0;
+    const bx = x + (hasPrev ? 4 + bw + 2 : (colW - bw) / 2);
     return (hasPrev ? `<rect x="${x + 4}" y="${10 + CH - h25}" width="${bw}" height="${h25}" fill="#CFC5B4"/>` : "") +
-      `<rect x="${x + (hasPrev ? 4 + bw + 2 : (colW - bw) / 2)}" y="${10 + CH - h26}" width="${bw}" height="${h26}" fill="${i === s.busiest ? "#C16140" : "#234A3D"}"/>` +
+      (hf ? `<rect x="${bx}" y="${10 + CH - hf}" width="${bw}" height="${hf}" fill="#A9B5AE"/>` : "") +
+      `<rect x="${bx}" y="${10 + CH - hf - hu}" width="${bw}" height="${hu}" fill="${i === s.busiest ? "#C16140" : "#234A3D"}"/>` +
       `<text x="${x + colW / 2}" y="${10 + CH + 16}" text-anchor="middle">${YIR_MONTHS_SHORT[i]}</text>`;
   }).join("");
   const axis = [0, nice / 2, nice].map(v => `<line x1="56" x2="${60 + 12 * colW}" y1="${10 + CH - v / nice * CH}" y2="${10 + CH - v / nice * CH}" stroke="${v ? "#E6DECF" : "#8C8378"}"/><text x="52" y="${14 + CH - v / nice * CH}" text-anchor="end">${w$(v)}</text>`).join("");
@@ -21290,12 +21571,13 @@ function yearReviewHtml({ summary: s, address, projects = [] }) {
   </style></head><body><button class="print-btn" onclick="window.print()">Save as PDF</button><div class="page">
   <div class="brand"><div class="l"><span class="tile">${swMarkSvg(20, "#F4EDDF", "#D2876A")}</span><span class="wm">Steadwell</span></div><div class="meta">Home record<br>Created ${esc(created)}</div></div>
   <h1>${esc(s.year)} in review</h1><div class="sub">${esc(address || "Your home")} · January 1 to December 31, ${esc(s.year)}</div>
-  <div class="kpis">${kpi("Total spent", m$(s.total).replace(/\.00$/, ""), s.trend !== null ? `${Math.abs(s.trend)}% ${s.trend > 0 ? "more" : "less"} than ${Number(s.year) - 1} (${w$(s.prevTotal)})` : "", s.trend > 0 ? "up" : s.trend < 0 ? "down" : "")}${kpi("Average a month", w$(s.avgMonth))}${kpi("Tasks completed", String(s.tasksDone))}${kpi("Service visits", String(s.visits), s.assetsServiced ? `on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : "")}</div>
-  <div style="display:flex;justify-content:space-between;align-items:baseline"><h2>Spending by month</h2><div class="legend"><span><i style="background:#234A3D"></i>${esc(s.year)}</span>${hasPrev ? `<span><i style="background:#CFC5B4"></i>${Number(s.year) - 1}</span>` : ""}</div></div>
-  ${chart}<div class="note">${esc(yirBusiestLine(s))}${s.quietest >= 0 ? ` Quietest: ${MONTH_NAMES[s.quietest]}, ${w$(s.months[s.quietest])}.` : ""}</div>
-  <div class="two"><div><h2>Where it went</h2><table><thead><tr><th>Category</th><th></th><th class="r">Share</th><th class="r">Total</th></tr></thead><tbody>${catRows || row(["Nothing logged", "", "", ""])}<tr class="tot"><td colspan="3">Total</td><td class="r">${m$(s.total)}</td></tr></tbody></table></div>
-  <div><h2>By type</h2><table><tbody>${["bill", "service", "expense", "project"].filter(t => s.byType[t].count > 0).map(t => row([{ bill: "Utility bills", service: "Service visits", expense: "Expenses", project: "Projects" }[t], s.byType[t].count, m$(s.byType[t].total)], [1, 2])).join("")}</tbody></table>
+  <div class="kpis">${kpi("Total spent", m$(s.total).replace(/\.00$/, ""), s.fixedTotal > 0 ? `Upkeep ${w$(s.upkeepTotal)} · fixed costs ${w$(s.fixedTotal)}` : s.trend !== null ? `${Math.abs(s.trend)}% ${s.trend > 0 ? "more" : "less"} than ${Number(s.year) - 1} (${w$(s.prevTotal)})` : "", s.fixedTotal > 0 ? "" : s.trend > 0 ? "up" : s.trend < 0 ? "down" : "")}${kpi("Average a month", w$(s.avgMonth))}${kpi("Tasks completed", String(s.tasksDone))}${kpi("Service visits", String(s.visits), s.assetsServiced ? `on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : "")}</div>
+  <div style="display:flex;justify-content:space-between;align-items:baseline"><h2>Spending by month</h2><div class="legend"><span><i style="background:#234A3D"></i>${esc(s.year)}${s.fixedTotal > 0 ? " upkeep" : ""}</span>${s.fixedTotal > 0 ? `<span><i style="background:#A9B5AE"></i>Fixed costs</span>` : ""}${hasPrev ? `<span><i style="background:#CFC5B4"></i>${Number(s.year) - 1}</span>` : ""}</div></div>
+  ${chart}<div class="note">${esc(yirBusiestLine(s))}${s.quietest >= 0 ? ` Quietest${s.anyFixed ? " for upkeep" : ""}: ${MONTH_NAMES[s.quietest]}, ${w$(s.monthsUpkeep[s.quietest])}.` : ""}</div>
+  <div class="two"><div><h2>${s.anyFixed ? "Where upkeep went" : "Where it went"}</h2><table><thead><tr><th>Category</th><th></th><th class="r">Share</th><th class="r">Total</th></tr></thead><tbody>${catRows || row(["Nothing logged", "", "", ""])}<tr class="tot"><td colspan="3">${s.anyFixed ? "Upkeep total" : "Total"}</td><td class="r">${m$(s.upkeepTotal)}</td></tr></tbody></table></div>
+  <div><h2>By type</h2><table><tbody>${["bill", "service", "expense", "project", "fixed"].filter(t => s.byType[t].count > 0).map(t => row([{ bill: "Utility bills", service: "Service visits", expense: "Expenses", project: "Projects", fixed: "Fixed costs" }[t], s.byType[t].count, m$(s.byType[t].total)], [1, 2])).join("")}</tbody></table>
   ${s.utilities.length ? `<h2>Utilities</h2><table><tbody>${s.utilities.map(u => row([UTIL_TYPES[u.type]?.label || "Other", `about ${w$(u.perMonth)} a month`, m$(u.amount)], [1, 2])).join("")}</tbody></table>` : ""}</div></div>
+  ${s.fixedTotal > 0 ? `<h2>Fixed costs</h2><table><thead><tr><th>Cost</th><th class="r">Payments</th><th class="r">Total</th></tr></thead><tbody>${s.fixedCosts.map(f => row([f.name, f.count, m$(f.total)], [1, 2])).join("")}<tr class="tot"><td colspan="2">Fixed costs total</td><td class="r">${m$(s.fixedTotal)}</td></tr></tbody></table><div class="note">Added from Fixed costs as each payment came due.</div>` : ""}
   ${s.care.length ? `<h2>Care by item</h2><table><thead><tr><th>Item</th><th>Last service</th><th class="r">Visits</th><th class="r">Cost</th></tr></thead><tbody>${s.care.map(c => row([c.name, c.last ? fmtD(c.last) : "", c.visits, c.cost > 0 ? m$(c.cost) : "Free"], [2, 3])).join("")}</tbody></table>` : ""}
   ${s.biggest.length ? `<h2>Biggest costs</h2><table><tbody>${s.biggest.map(e => row([fmtD(String(e.date || "").slice(0, 10)), e.description, m$(e.amount)], [2])).join("")}</tbody></table>` : ""}
   <h2>All ${s.count} item${s.count === 1 ? "" : "s"}</h2><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Vendor</th><th class="r">Amount</th></tr></thead><tbody>${lines.map(e => row([fmtD(String(e.date || "").slice(0, 10)), YIR_TYPE_LABEL[yirType(e)], e.description, yirCat(e), e.vendor || "", m$(e.amount)], [5])).join("")}<tr class="tot"><td colspan="5">Total</td><td class="r">${m$(s.total)}</td></tr></tbody></table>
@@ -21379,7 +21661,7 @@ const YIR_SLIDES = {
     yirText(c, s.year, 90, 540, { size: 260, weight: 700, family: YIR_F.serif, color: "#F4EDDF", spacing: -8 });
     yirText(c, "well looked after.", 96, 630, { size: 60, italic: true, family: YIR_F.serif, color: "#D2876A" });
     const rows = [[s.tasksDone, s.tasksDone === 1 ? "home task done" : "home tasks done"], [s.visits, s.visits === 1 ? "visit from the pros" : "visits from the pros"], [s.assetsServiced, s.assetsServiced === 1 ? "system kept running" : "systems kept running"]].filter(r => r[0] > 0);
-    if (o.money && s.trend !== null && s.trend !== 0) rows.push([`${Math.abs(s.trend)}%`, s.trend < 0 ? "less spent than last year" : "more invested than last year"]);
+    if (o.money && s.trend !== null && s.trend !== 0) rows.push([`${Math.abs(s.trend)}%`, s.trendBase === "upkeep" ? (s.trend < 0 ? "less spent on upkeep than last year" : "more put into upkeep than last year") : (s.trend < 0 ? "less spent than last year" : "more invested than last year")]);
     let y = 860;
     c.font = `600 110px ${YIR_F.serif}`;
     const numW = Math.min(300, Math.max(...rows.map(r => c.measureText(String(r[0])).width)));
@@ -21463,10 +21745,10 @@ const YIR_SLIDES = {
     y += 168 + 16;
     const hw = (R - L - 16) / 2;
     const hi = [["Most looked after", s.mvp ? s.mvp.name : "Every system"], ["Busiest month", s.busiest >= 0 ? MONTH_NAMES[s.busiest] : "None"]];
-    if (o.money && s.trend !== null && s.trend !== 0) hi[1] = ["Compared with last year", `${Math.abs(s.trend)}% ${s.trend < 0 ? "less spent" : "more invested"}`];
+    if (o.money && s.trend !== null && s.trend !== 0) hi[1] = [s.trendBase === "upkeep" ? "Upkeep vs last year" : "Compared with last year", `${Math.abs(s.trend)}% ${s.trend < 0 ? "less spent" : "more invested"}`];
     hi.forEach(([k, v], i) => { const x = L + i * (hw + 16); c.fillStyle = "#234A3D"; yirRR(c, x, y, hw, 134, 24); c.fill(); yirText(c, k, x + 26, y + 46, { size: 25, color: "#A7BFA8" }); yirText(c, v, x + 26, y + 104, { size: 46, weight: 600, family: YIR_F.serif, color: "#F4EDDF", maxW: hw - 52 }); });
     y += 134 + 34 * g;
-    yirMonthBars(c, L, y, R - L, 96, s.months, { color: "#4F7A68", peak: "#D2876A", labels: true, labelColor: "#A7BFA8", labelSize: 22 });
+    yirMonthBars(c, L, y, R - L, 96, s.monthsUpkeep, { color: "#4F7A68", peak: "#D2876A", labels: true, labelColor: "#A7BFA8", labelSize: 22 });
     y += 96 + 40 + 30 * g;
     let x = L; c.font = `600 25px ${YIR_F.sans}`;
     s.badges.forEach(b => { const t = b.full || `${b.n} ${b.t}`; const w = c.measureText(t).width + 44; if (x + w > R) return; c.strokeStyle = "rgba(244,237,223,.35)"; c.lineWidth = 2; yirRR(c, x, y, w, 52, 26); c.stroke(); yirText(c, t, x + 22, y + 35, { size: 25, weight: 600, color: "#F4EDDF" }); x += w + 12; });
@@ -21560,11 +21842,12 @@ function YearReviewModal({ year, summary: s, items, projects = [], address, onCl
               <div>
                 <div style={{ fontSize: ".8rem", fontWeight: 600, color: "#5E574F" }}>Total spent in {year}</div>
                 <div style={{ fontFamily: "'Fraunces',serif", fontSize: "2.6rem", fontWeight: 700, color: "var(--pine)", lineHeight: 1, letterSpacing: "-.5px", fontVariantNumeric: "lining-nums" }}>{fmt$(s.total)}</div>
+                {s.fixedTotal > 0 && <div data-testid="yir-split" style={{ ...muted, marginTop: 6 }}>Upkeep and repairs {fmt$(s.upkeepTotal)} · Fixed costs {fmt$(s.fixedTotal)}</div>}
               </div>
               {s.trend !== null && (
                 <div style={{ textAlign: "right" }}>
-                  <span style={{ display: "inline-block", background: s.trend > 0 ? "#FBEDE7" : "#E9F1EA", color: s.trend > 0 ? "#A34E31" : "#2F6B4A", fontWeight: 700, fontSize: ".82rem", padding: "4px 11px", borderRadius: 20 }}>{s.trend > 0 ? "↑" : "↓"} {Math.abs(s.trend)}% from {Number(year) - 1}</span>
-                  <div style={{ ...muted, marginTop: 4 }}>{Number(year) - 1} total was {fmt$(s.prevTotal)}</div>
+                  <span style={{ display: "inline-block", background: s.trend > 0 ? "#FBEDE7" : "#E9F1EA", color: s.trend > 0 ? "#A34E31" : "#2F6B4A", fontWeight: 700, fontSize: ".82rem", padding: "4px 11px", borderRadius: 20 }}>{s.trendBase === "upkeep" ? "Upkeep " : ""}{s.trend > 0 ? "↑" : "↓"} {Math.abs(s.trend)}% from {Number(year) - 1}</span>
+                  <div style={{ ...muted, marginTop: 4 }}>{Number(year) - 1} {s.trendBase === "upkeep" ? "upkeep" : "total"} was {fmt$(s.trendBase === "upkeep" ? s.prevUpkeepTotal : s.prevTotal)}</div>
                 </div>
               )}
             </div>
@@ -21572,7 +21855,7 @@ function YearReviewModal({ year, summary: s, items, projects = [], address, onCl
               {tile(String(s.tasksDone), "Tasks completed")}
               {tile(String(s.visits), s.assetsServiced ? `Service visits on ${s.assetsServiced} item${s.assetsServiced === 1 ? "" : "s"}` : "Service visits")}
               {tile(fmt$(s.avgMonth), "Average a month")}
-              {tile(s.busiest >= 0 ? MONTH_NAMES[s.busiest] : "None", s.busiest >= 0 ? `Busiest month, ${fmt$(s.months[s.busiest])}` : "Busiest month")}
+              {tile(s.busiest >= 0 ? MONTH_NAMES[s.busiest] : "None", s.busiest >= 0 ? `Busiest ${s.anyFixed ? "for upkeep" : "month"}, ${fmt$(s.monthsUpkeep[s.busiest])}` : "Busiest month")}
             </div>
             {s.count > 0 && (
               <YirCard>
@@ -21580,16 +21863,20 @@ function YearReviewModal({ year, summary: s, items, projects = [], address, onCl
                   <div style={{ fontWeight: 700, fontSize: ".98rem" }}>Month by month</div>
                   <div style={{ display: "flex", gap: ".8rem", ...muted }}>
                     <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "var(--pine)" }} />{year}</span>
+                    {s.fixedTotal > 0 && <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "#A9B5AE" }} />Fixed costs</span>}
                     {hasPrev && <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "#CFC5B4" }} />{Number(year) - 1}</span>}
                   </div>
                 </div>
                 <div role="img" aria-label={`Spending by month in ${year}`} style={{ display: "flex", gap: 6, alignItems: "flex-end", height: CH + 18, borderBottom: "1px solid #CFC5B4" }}>
                   {s.months.map((v, i) => (
                     <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%", gap: 3 }}>
-                      {i === s.busiest && <div style={{ fontSize: ".66rem", fontWeight: 700, color: "var(--rust)", whiteSpace: "nowrap" }}>{fmt$(v)}</div>}
+                      {i === s.busiest && !s.anyFixed && <div style={{ fontSize: ".66rem", fontWeight: 700, color: "var(--rust)", whiteSpace: "nowrap" }}>{fmt$(v)}</div>}
                       <div style={{ display: "flex", gap: 2, alignItems: "flex-end", width: "100%", justifyContent: "center" }}>
                         {hasPrev && <div style={{ width: "40%", height: Math.round(s.prevMonths[i] / maxM * CH), background: "#CFC5B4", borderRadius: "3px 3px 0 0" }} />}
-                        <div style={{ width: hasPrev ? "40%" : "60%", height: Math.round(v / maxM * CH), background: i === s.busiest ? "var(--rust)" : "var(--pine)", borderRadius: "3px 3px 0 0" }} />
+                        <div style={{ width: hasPrev ? "40%" : "60%", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
+                          <div style={{ height: Math.round(s.monthsUpkeep[i] / maxM * CH), background: i === s.busiest ? "var(--rust)" : "var(--pine)", borderRadius: "3px 3px 0 0" }} />
+                          {s.monthsFixed[i] > 0 && <div style={{ height: Math.round(s.monthsFixed[i] / maxM * CH), background: "#A9B5AE" }} />}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -21600,9 +21887,9 @@ function YearReviewModal({ year, summary: s, items, projects = [], address, onCl
             )}
             <div className="yir-two">
               {cats.length > 0 && (
-                <YirCard title="Where it went">
+                <YirCard title={s.anyFixed ? "Where upkeep went" : "Where it went"}>
                   <div style={{ display: "flex", height: 12, borderRadius: 6, overflow: "hidden", marginBottom: ".75rem", background: "var(--stone)" }}>
-                    {cats.map((c, i) => <div key={c.name} title={c.name} style={{ width: `${s.total > 0 ? c.total / s.total * 100 : 0}%`, background: YIR_CAT_COLORS[i] || "#BFB5A8" }} />)}
+                    {cats.map((c, i) => <div key={c.name} title={c.name} style={{ width: `${s.upkeepTotal > 0 ? c.total / s.upkeepTotal * 100 : 0}%`, background: YIR_CAT_COLORS[i] || "#BFB5A8" }} />)}
                   </div>
                   {cats.map((c, i) => (
                     <div key={c.name} style={{ display: "flex", alignItems: "center", gap: ".5rem", fontSize: ".86rem", padding: "3px 0" }}>
@@ -21628,6 +21915,18 @@ function YearReviewModal({ year, summary: s, items, projects = [], address, onCl
                 </YirCard>
               )}
             </div>
+            {s.fixedTotal > 0 && (
+              <YirCard title="Fixed costs">
+                <div style={{ ...muted, marginTop: "-.4rem", marginBottom: ".6rem" }}>{fmt$(s.fixedTotal)}, added from your Fixed costs as each payment came due</div>
+                {s.fixedCosts.map(f => (
+                  <div key={f.name} style={{ display: "flex", alignItems: "center", gap: ".55rem", fontSize: ".86rem", padding: "4px 0" }}>
+                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.name}</span>
+                    <span style={{ ...muted, width: 90, textAlign: "right" }}>{f.count} payment{f.count === 1 ? "" : "s"}</span>
+                    <strong style={{ width: 80, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmt$(f.total)}</strong>
+                  </div>
+                ))}
+              </YirCard>
+            )}
             {(s.care.length > 0 || s.utilities.length > 0) && (
               <div className="yir-two">
                 {s.care.length > 0 && (
@@ -21747,7 +22046,7 @@ function YearShareModal({ summary: s, onBack, onClose, toast }) {
             <label style={{ display: "flex", alignItems: "center", gap: ".75rem", padding: ".75rem .9rem", border: "1px solid var(--stone)", borderRadius: 12, cursor: "pointer", textTransform: "none", letterSpacing: "normal", margin: 0, color: "var(--dark)" }}>
               <span style={{ flex: 1 }}>
                 <span style={{ display: "block", fontWeight: 700, fontSize: ".9rem", color: "var(--dark)" }}>Show the change in spending</span>
-                <span style={{ display: "block", fontWeight: 400, fontSize: ".78rem", color: "#5E574F", marginTop: 2 }}>Adds “{Math.abs(s.trend)}% {s.trend < 0 ? "less spent" : "more invested"} than last year”. Never the total.</span>
+                <span style={{ display: "block", fontWeight: 400, fontSize: ".78rem", color: "#5E574F", marginTop: 2 }}>Adds “{Math.abs(s.trend)}% {s.trend < 0 ? "less spent" : "more invested"}{s.trendBase === "upkeep" ? " on upkeep" : ""} than last year”. Never the total.</span>
               </span>
               <input type="checkbox" checked={money} onChange={e => setMoney(e.target.checked)} style={{ appearance: "auto", WebkitAppearance: "checkbox", width: 22, height: 22, minHeight: 0, padding: 0, margin: 0, border: 0, flexShrink: 0, accentColor: "var(--pine)" }} />
             </label>
@@ -21762,7 +22061,7 @@ function YearShareModal({ summary: s, onBack, onClose, toast }) {
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, profile=null, onOpenInsurance, fcReady=false, fcRows=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [modal, setModal] = useState(false);
@@ -21867,7 +22166,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     if(payload.amount!=="" && payload.amount!=null) payload.amount = Number(payload.amount);
     if(editId) {
       const {error} = await supabase.from("expenses").update(payload).eq("id",editId);
-      if(!error) { setExpenses(expenses.map(e=>e.id===editId?{...payload,id:editId,user_id:userId}:e)); toast("Expense updated ✓"); }
+      if(!error) { setExpenses(expenses.map(e=>e.id===editId?{...e,...payload,id:editId,user_id:userId}:e)); toast("Expense updated ✓"); }
       else toast("Error saving — "+error.message,"error");
     } else {
       const {data,error} = await supabase.from("expenses").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
@@ -22091,7 +22390,13 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const scopedTotal = sumOf(scoped);
   const prevScoped = selYear === "all" ? [] : allExpenseItems.filter(e => yearOfItem(e) === String(Number(selYear)-1));
   const prevScopedTotal = sumOf(prevScoped);
-  const scopedTrend = prevScopedTotal > 0 ? ((scopedTotal - prevScopedTotal) / prevScopedTotal * 100).toFixed(0) : null;
+  // Like with like: once fixed-cost payments are in either year, the change compares upkeep only (everything else),
+  // so a loan added this year does not read as "spending went up".
+  const noFixed = l => l.filter(e => !e.fixed_ref);
+  const hasFixed = (a, b) => a.some(e => e.fixed_ref) || b.some(e => e.fixed_ref);
+  const pctChange = (cur, prev) => { const c = sumOf(cur), p = sumOf(prev); return p > 0 ? ((c - p) / p * 100).toFixed(0) : null; };
+  const scopedUpkeepOnly = hasFixed(scoped, prevScoped);
+  const scopedTrend = scopedUpkeepOnly ? pctChange(noFixed(scoped), noFixed(prevScoped)) : (prevScopedTotal > 0 ? ((scopedTotal - prevScopedTotal) / prevScopedTotal * 100).toFixed(0) : null);
   const isCurSel = selYear === String(yr);
   const chartYr = selYear === "all" ? yr : Number(selYear);
   const pickYear = (y) => { setYearSel(y === String(yr) ? "cur" : y); setCatF("All"); setTypeF("All"); setMonthPref({}); };
@@ -22100,7 +22405,8 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const lastYearStr = String(yr - 1);
   const showJanBanner = new Date().getMonth() === 0 && yearsWithData.includes(lastYearStr) && !bannerGone.includes(lastYearStr);
   const dismissBanner = () => { const next = [...bannerGone, lastYearStr]; setBannerGone(next); try { localStorage.setItem(BANNER_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ } };
-  const trend = lastYrTotal > 0 ? ((thisYrTotalWithService - lastYrTotal) / lastYrTotal * 100).toFixed(0) : null;
+  const trendUpkeepOnly = hasFixed(thisYear, lastYear);
+  const trend = trendUpkeepOnly ? pctChange(noFixed(thisYear), noFixed(lastYear)) : (lastYrTotal > 0 ? ((thisYrTotalWithService - lastYrTotal) / lastYrTotal * 100).toFixed(0) : null);
 
   // Monthly chart data — current year, ALL sources: expenses + service logs + utility bills.
   // allExpenseItems already folds bills in (billsAsExpenses), so adding
@@ -22108,7 +22414,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   // month it fell in — same mistake as the totals below, just missed here.
   const curMonth = new Date().getMonth();
   const multiYear = lastYrTotal>0 || (allTotal - thisYrTotalWithService) > 0.5;
-  const spendTypeOf = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.project_id ? "project" : "expense";
+  const spendTypeOf = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.fixed_ref ? "fixed" : e.project_id ? "project" : "expense";
   const MONTH_LONG = ["January","February","March","April","May","June","July","August","September","October","November","December"];
   const monthlyData = Array.from({length:12},(_,i)=>{
     const m = String(i+1).padStart(2,"0");
@@ -22139,8 +22445,9 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   })();
 
   // Filtered expense list — includes service log line items
-  const typeOf = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.project_id ? "project" : "expense";
+  const typeOf = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.fixed_ref ? "fixed" : e.project_id ? "project" : "expense";
   const TYPE_META = {
+    fixed:   { label:"Fixed cost", color:"#4F5F57", bg:"#EEF1EE" },
     expense: { label:"Expense", color:"#6E665D",     bg:"var(--cream2)" },
     project: { label:"Project", color:"var(--pine)", bg:"rgba(35,74,61,.09)" },
     service: { label:"Service", color:"var(--rust)", bg:"var(--rust-light)" },
@@ -22148,7 +22455,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   };
   const catFiltered = catF==="All" ? scoped : scoped.filter(e=>catOf(e)===catF);
   const typeCounts = catFiltered.reduce((acc,e)=>{ const t=typeOf(e); acc[t]=(acc[t]||0)+1; return acc; },{});
-  const typeTabs = ["expense","project","service","bill"].filter(t => typeCounts[t] > 0 || typeF===t);
+  const typeTabs = ["expense","project","service","bill","fixed"].filter(t => typeCounts[t] > 0 || typeF===t);
   const filtered = typeF==="All" ? catFiltered : catFiltered.filter(e => typeOf(e)===typeF);
   const sorted = [...filtered].sort((a,b) => {
     if(sort==="date_desc") return new Date(b.date||0)-new Date(a.date||0);
@@ -22301,6 +22608,11 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       ══════════════════════════════════════════════════════════════ */}
       {view==="expenses" && (
         <div>
+          {fcReady && fcRows.length > 0 && (
+            <div style={{margin:"0 1rem"}}>
+              <FcCheckInCards items={fcCheckIns(fcRows)} propertyId={propertyId} onAction={a => { if (a === "insurance") onOpenInsurance?.(); else { if (a === "tax") setFcPending("tax"); setView("fixed"); } }} />
+            </div>
+          )}
           {showJanBanner && (
             <div role="status" data-testid="yir-banner" style={{display:"flex",alignItems:"center",gap:".6rem",flexWrap:"wrap",background:"var(--cream2)",border:"1.5px solid var(--stone)",borderRadius:12,padding:".7rem .9rem",margin:"0 1rem .8rem"}}>
               <div style={{flex:1,minWidth:200,fontSize:".86rem"}}><strong>Happy new year.</strong> Your {lastYearStr} summary is ready. This year starts fresh, and {lastYearStr} stays one tap away.</div>
@@ -22333,10 +22645,10 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                 isCurSel ? {val:fmt$(thisMonthTotal), lbl:"This month"}
                   : (() => { const top = [...monthlyData].sort((a,b)=>b.total-a.total)[0]; return top && top.total>0 ? {val:fmt$(top.total), lbl:`Busiest: ${top.short}`} : {val:"None", lbl:"Busiest month"}; })(),
                 {val:fmt$(scopedTotal/(isCurSel ? curMonth+1 : 12)), lbl:"Avg per month"},
-                prevScopedTotal>0 ? {val:fmt$(prevScopedTotal), lbl:String(Number(selYear)-1), extra:scopedTrend!==null?<div style={{fontSize:".74rem",fontWeight:600,marginTop:".2rem",color:Number(scopedTrend)>0?"#FCA38A":"#7DCBA1"}}>{Number(scopedTrend)>0?"↑":"↓"}{Math.abs(Number(scopedTrend))}% vs {Number(selYear)-1}</div>:null}
+                prevScopedTotal>0 ? {val:fmt$(prevScopedTotal), lbl:String(Number(selYear)-1), extra:scopedTrend!==null?<div style={{fontSize:".74rem",fontWeight:600,marginTop:".2rem",color:Number(scopedTrend)>0?"#FCA38A":"#7DCBA1"}}>{Number(scopedTrend)>0?"↑":"↓"}{Math.abs(Number(scopedTrend))}%{scopedUpkeepOnly?" upkeep":""} vs {Number(selYear)-1}</div>:null}
                   : {val:String(scoped.length), lbl:scoped.length===1?"Item logged":"Items logged"},
               ] : multiYear ? [
-                {val:fmt$(thisYrTotalWithService), lbl:String(yr), extra:trend!==null?<div style={{fontSize:".74rem",fontWeight:600,marginTop:".2rem",color:Number(trend)>0?"#FCA38A":"#7DCBA1"}}>{Number(trend)>0?"↑":"↓"}{Math.abs(Number(trend))}% vs {yr-1}</div>:null},
+                {val:fmt$(thisYrTotalWithService), lbl:String(yr), extra:trend!==null?<div style={{fontSize:".74rem",fontWeight:600,marginTop:".2rem",color:Number(trend)>0?"#FCA38A":"#7DCBA1"}}>{Number(trend)>0?"↑":"↓"}{Math.abs(Number(trend))}%{trendUpkeepOnly?" upkeep":""} vs {yr-1}</div>:null},
                 {val:fmt$(lastYrTotal), lbl:String(yr-1)},
                 {val:fmt$(thisMonthTotal), lbl:"This month"},
               ] : [
@@ -22387,7 +22699,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
             <div className="xt-seg mpad" role="group" aria-label="Filter by type">
               {[["All",catFiltered.length],...typeTabs.map(t=>[t,typeCounts[t]||0])].map(([t,n])=>(
                 <button key={t} type="button" className={"xt-btn"+(typeF===t?" on":"")} aria-pressed={typeF===t} onClick={()=>setTypeF(typeF===t?"All":t)}>
-                  {t==="All" ? "All" : (t==="service" ? "Service" : t==="bill" ? "Bills" : t==="project" ? "Projects" : "Expenses")} <span>{n}</span>
+                  {t==="All" ? "All" : (t==="service" ? "Service" : t==="bill" ? "Bills" : t==="project" ? "Projects" : t==="fixed" ? "Fixed costs" : "Expenses")} <span>{n}</span>
                 </button>
               ))}
             </div>
@@ -22978,7 +23290,8 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       {view==="fixed" && (
         <FixedCostsView
           userId={userId} propertyId={propertyId} planData={planData} onUpgrade={onUpgrade} toast={toast}
-          utilities={utilities} bills={bills} expenses={expenses} serviceLogs={serviceLogs} yr={yr}
+          utilities={utilities} bills={bills} expenses={expenses} setExpenses={setExpenses} serviceLogs={serviceLogs} yr={yr}
+          fcReady={fcReady} onCostsChanged={onFixedCostsChanged}
           onOpenUtilities={()=>setView("utilities")}
           pendingAdd={fcPending} onPendingAddHandled={()=>setFcPending(null)}
           profile={profile} onOpenInsurance={onOpenInsurance} onOpenProfile={()=>onNavigate?.("profile")}
@@ -24530,11 +24843,13 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
   // Expenses by category totals
   // Total invested = expenses plus the cost of logged service, the same total the dashboard shows
   const serviceTotal = serviceLogs.reduce((s,l) => s + Number(l.cost||0), 0);
-  const expTotal = expenses.reduce((s,e) => s + Number(e.amount||0), 0) + serviceTotal;
+  // Loan, tax, insurance and HOA payments added from Fixed costs are not money put into the home, so this record leaves them out.
+  const investedExp = expenses.filter(e => !e.fixed_ref);
+  const expTotal = investedExp.reduce((s,e) => s + Number(e.amount||0), 0) + serviceTotal;
   const byCat = {};
   // Same buckets as the Money tab: a project cost with no category is "Projects", anything else with none is "Uncategorized",
   // and logged service counts as "Maintenance"
-  expenses.forEach(e => { const c = e.category || (e.project_id ? "Projects" : "Uncategorized"); byCat[c] = (byCat[c]||0) + Number(e.amount||0); });
+  investedExp.forEach(e => { const c = e.category || (e.project_id ? "Projects" : "Uncategorized"); byCat[c] = (byCat[c]||0) + Number(e.amount||0); });
   if (serviceTotal > 0) byCat["Maintenance"] = (byCat["Maintenance"]||0) + serviceTotal;
   const topCats = Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,6);
 
@@ -26108,7 +26423,8 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
 
   // Stats — match Tasks tab: expenses + service log costs
   const serviceLogTotal = serviceLogs.reduce((s,l)=>s+Number(l.cost||0),0);
-  const totalCost = expenses.reduce((s,e)=>s+Number(e.amount||0),0) + serviceLogTotal;
+  // "Invested" is what went into the home: fixed-cost payments (loan, tax, insurance, HOA) are left out.
+  const totalCost = expenses.filter(e => !e.fixed_ref).reduce((s,e)=>s+Number(e.amount||0),0) + serviceLogTotal;
   const activeW   = getWarrantyBuckets(warranties).covered;
 
   // Potential value added — recomputes reactively when roiData arrives from Supabase.
@@ -30298,6 +30614,31 @@ export default function App() {
     return () => window.removeEventListener("sw:open-account", h);
   }, []);
 
+  // ── v493: fixed costs are added to Expenses as each payment comes due. Runs after the home's data has loaded,
+  // again whenever fixed costs or the insurance and HOA details on the home profile change. One run at a time.
+  const [fcInfo, setFcInfo] = useState({ ready: false, rows: [] });
+  const fcRun = useRef(null);
+  const fcProfileSig = profile ? JSON.stringify([profile.id, profile.ins_premium, profile.ins_renewal_date, profile.ins_company, profile.additional_policies, profile.hoa_fee, (profile.tax_history || "").length]) : "";
+  const expensesRef = useRef(expenses); expensesRef.current = expenses;
+  const runFixedPosting = useCallback(async () => {
+    const uid0 = session?.user?.id, pid = activePropertyId;
+    if (!uid0 || !pid || !profile || profile.id !== pid || dataLoading) return;
+    if (fcRun.current) { fcRun.current.again = true; return; }
+    fcRun.current = { again: false };
+    try {
+      do {
+        fcRun.current.again = false;
+        const res = await fcPostDue({ userId: uid0, propertyId: pid, profile, expenses: expensesRef.current });
+        if (res.added && res.added.length) setExpenses(prev => { const have = new Set(prev.map(e => e.id)); return [...res.added.filter(e => !have.has(e.id)), ...prev]; });
+        setFcInfo({ ready: !!res.ready, rows: res.rows || [] });
+        if (res.added && res.added.length) expensesRef.current = [...res.added, ...expensesRef.current];
+      } while (fcRun.current.again);
+    } catch (err) { console.error("Fixed cost posting failed:", err && err.message); }
+    finally { fcRun.current = null; }
+  }, [session?.user?.id, activePropertyId, profile, dataLoading]);
+  useEffect(() => { setFcInfo({ ready: false, rows: [] }); }, [activePropertyId]);
+  useEffect(() => { runFixedPosting(); }, [session?.user?.id, activePropertyId, dataLoading, fcProfileSig]);
+
   // ── Switch active property and reload all scoped data
   const switchProperty = async (propertyId) => {
     const uid = session.user.id;
@@ -30669,7 +31010,7 @@ export default function App() {
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
