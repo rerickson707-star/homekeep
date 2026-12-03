@@ -4320,6 +4320,11 @@ button.ad-row:hover,a.ad-row:hover{background:var(--cream)}
 .asm-check input[type=checkbox]{-webkit-appearance:checkbox;appearance:auto;margin:2px 0 0;padding:0;width:18px;height:18px;min-width:18px;flex:0 0 18px;border-radius:4px;accent-color:var(--pine)}
 .wx-opt{text-transform:none;letter-spacing:normal;font-weight:500;color:var(--dark)}
 .cr-cb input[type=checkbox]{-webkit-appearance:auto;appearance:auto;padding:0;margin:2px 0 0;width:18px;height:18px;min-width:18px;flex:0 0 18px;border:none;border-radius:0;background:none;box-shadow:none;accent-color:var(--pine);cursor:pointer}
+.tf-opt{display:flex;gap:.65rem;align-items:flex-start;padding:.65rem .75rem;border:1.5px solid var(--stone);border-radius:10px;background:var(--white);cursor:pointer;margin:0 0 .4rem;text-transform:none;letter-spacing:normal;font-size:.84rem;font-weight:400;color:var(--dark);line-height:1.45}
+.tf-opt.on{border-color:var(--pine);background:var(--cream)}
+.tf-opt input[type=radio],.tf-opt input[type=checkbox]{-webkit-appearance:auto;appearance:auto;padding:0;margin:2px 0 0;border:none;border-radius:0;background:none;box-shadow:none;accent-color:var(--pine);cursor:pointer;width:18px;height:18px;min-width:18px;flex:0 0 18px}
+.tf-opt strong{display:block;font-weight:700;color:var(--dark)}
+.tf-opt small{display:block;color:#7A7370;font-size:.78rem;margin-top:2px}
 .wx-opt input[type=checkbox],.wx-opt input[type=radio]{-webkit-appearance:auto;appearance:auto;padding:0;margin:0;border:none;border-radius:0;background:none;box-shadow:none;accent-color:var(--pine);cursor:pointer}
 .asm-type{background:#F4EFE6;border:1px solid var(--stone);border-radius:12px;padding:.7rem .8rem;margin-bottom:.9rem}
 .asm-type-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;font-size:.86rem;color:#4A443E}
@@ -4497,6 +4502,102 @@ function getNextRecurringDate(dueDateStr, recurring) {
   return localISO(d);
 }
 
+// ─── REPEATING TASKS ON A FIXED SCHEDULE ──────────────────────────────────────
+// Two ways a task can repeat. "After I complete it" (the original way): one task exists, and finishing it creates the next.
+// "On a fixed schedule": every date inside a window is created up front, so the calendar shows them all (weekly pool
+// cleaning, lawn). All of a schedule's tasks share series_id. series_months is how far ahead to keep it filled (0 = ended)
+// and series_until is the date it has been filled to. Opening the app tops it up.
+function recurStep(recurring) {
+  const r = (recurring || "").toLowerCase().trim();
+  if (!r) return null;
+  if (r === "daily" || r.includes("every day")) return { days: 1 };
+  if (r === "weekly" || (r.includes("week") && !r.includes("2") && !r.includes("bi"))) return { days: 7 };
+  if (r === "biweekly" || r.includes("2 week") || r.includes("every other week")) return { days: 14 };
+  if (r === "monthly" || (r.includes("month") && !r.includes("3") && !r.includes("6") && !r.includes("quart"))) return { months: 1 };
+  if (r === "quarterly" || r.includes("quart") || (r.includes("3") && r.includes("month"))) return { months: 3 };
+  if (r === "every 6 months" || (r.includes("6") && r.includes("month")) || r.includes("biannual") || r.includes("semi-annual")) return { months: 6 };
+  if (r === "annually" || r.includes("annual") || r.includes("year")) return { months: 12 };
+  return null;
+}
+// Only weekly, every 2 weeks, monthly and every 3 months can be put on a fixed schedule; the rest stay "after I complete it".
+function seriesStepOk(step) { return !!step && (step.days === 7 || step.days === 14 || step.months === 1 || step.months === 3); }
+// The k-th date after the anchor. Counting from the anchor (not from the previous date) keeps "the 31st" from drifting.
+function recurOccurrence(anchorISO, recurring, k) {
+  const step = recurStep(recurring);
+  if (!step || !anchorISO) return null;
+  const [y, m, d] = String(anchorISO).slice(0, 10).split("-").map(Number);
+  if (step.days) return localISO(new Date(y, m - 1, d + step.days * k));
+  const tm = (m - 1) + step.months * k;
+  const ty = y + Math.floor(tm / 12), tmo = ((tm % 12) + 12) % 12;
+  const dim = new Date(ty, tmo + 1, 0).getDate();
+  return localISO(new Date(ty, tmo, Math.min(d, dim)));
+}
+// Dates after afterISO, up to and including untilISO, counted from the anchor.
+function recurDatesAfter(anchorISO, recurring, afterISO, untilISO, cap = 80) {
+  const out = [];
+  if (!recurStep(recurring) || !anchorISO || !untilISO) return out;
+  for (let k = 1; k <= 3000 && out.length < cap; k++) {
+    const dt = recurOccurrence(anchorISO, recurring, k);
+    if (!dt || dt > untilISO) break;
+    if (dt > afterISO) out.push(dt);
+  }
+  return out;
+}
+function addMonthsISO(iso, months) {
+  const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number);
+  const tm = (m - 1) + months, ty = y + Math.floor(tm / 12), tmo = ((tm % 12) + 12) % 12;
+  return localISO(new Date(ty, tmo, Math.min(d, new Date(ty, tmo + 1, 0).getDate())));
+}
+const SERIES_FORM_KEYS = ["_mode", "_months", "_applyLater"];
+const SERIES_DB_KEYS = ["series_id", "recur_mode", "series_months", "series_until"];
+const SERIES_MONTH_CHOICES = [3, 6, 12];
+function defaultSeriesMonths(recurring) { const st = recurStep(recurring); return st && st.months === 3 ? 12 : st && st.months === 1 ? 6 : 3; }
+// "fixed" or "after" for a task form. New weekly and every-2-weeks tasks start on a fixed schedule; a task that already exists
+// stays "after I complete it" until the person chooses otherwise, so editing an old task never creates new ones by surprise.
+function taskRepeatMode(d) {
+  const step = recurStep(d?.recurring);
+  if (d?.series_id && d?.recur_mode === "fixed") return "fixed";
+  if (!seriesStepOk(step) || !d?.due_date) return "after";
+  if (d._mode === "fixed" || d._mode === "after") return d._mode;
+  return d.id ? "after" : (step.days ? "fixed" : "after");
+}
+// The database fields that turn the task being saved into the first of a fixed schedule ({} when it is not one).
+function seriesFieldsFor(d) {
+  if (d?.series_id || taskRepeatMode(d) !== "fixed") return {};
+  const months = SERIES_MONTH_CHOICES.includes(Number(d._months)) ? Number(d._months) : defaultSeriesMonths(d.recurring);
+  const today = localISO();
+  return { series_id: (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : ("s" + Date.now() + Math.random().toString(16).slice(2)),
+           recur_mode: "fixed", series_months: months, series_until: addMonthsISO(d.due_date > today ? d.due_date : today, months) };
+}
+function withoutFormKeys(payload) { const o = { ...payload }; SERIES_FORM_KEYS.forEach(k => { delete o[k]; }); return o; }
+const SERIES_COPY_KEYS = ["title", "category", "priority", "notes", "recurring", "asset_id", "vendor", "cost", "due_time", "duration_min", "assigned_to", "assignee_ids", "series_id", "recur_mode", "series_months", "series_until"];
+function seriesRowFrom(src, dateISO, userId, propertyId) {
+  const row = { status: "Scheduled", due_date: dateISO, user_id: userId, property_id: propertyId };
+  SERIES_COPY_KEYS.forEach(k => { if (k in src && src[k] !== undefined) row[k] = src[k]; });
+  return row;
+}
+// Adds the later dates of a schedule whose first task was just saved. Never undoes the first task: on failure the schedule
+// is left to fill itself in the next time the app opens.
+async function addSeriesLaterRows(first, userId, propertyId) {
+  const dates = recurDatesAfter(first.due_date, first.recurring, first.due_date, first.series_until, 80);
+  if (!dates.length) return { ok: true, rows: [] };
+  const { data, error } = await supabase.from("tasks").insert(dates.map(dt => seriesRowFrom(first, dt, userId, propertyId))).select();
+  if (error || !data) {
+    try { await supabase.from("tasks").update({ series_until: String(first.due_date).slice(0, 10) }).eq("id", first.id).eq("property_id", propertyId); } catch { /* nothing more to do */ }
+    return { ok: false, rows: [] };
+  }
+  return { ok: true, rows: data };
+}
+// "Also change later ones": copies the shared fields of an edited task onto the later, still-open tasks of its schedule.
+const SERIES_SHARED_KEYS = ["title", "category", "priority", "notes", "vendor", "cost", "asset_id", "due_time", "duration_min", "assigned_to", "assignee_ids"];
+async function applyToLaterInSeries(task, payload, propertyId) {
+  const patch = {};
+  SERIES_SHARED_KEYS.forEach(k => { if (k in payload) patch[k] = payload[k]; });
+  if (!task?.series_id || !task?.due_date || !Object.keys(patch).length) return { ok: true, patch: {} };
+  const { error } = await supabase.from("tasks").update(patch).eq("series_id", task.series_id).eq("property_id", propertyId).gt("due_date", task.due_date).neq("status", "Completed");
+  return { ok: !error, patch };
+}
+
 // Smart recurrence suggestion from task title + category
 function suggestRecurrence(title, category) {
   const t = ((title||"") + " " + (category||"")).toLowerCase();
@@ -4666,6 +4767,26 @@ function Toasts({ toasts, dismiss }) {
   );
 }
 
+// Deleting one date of a fixed repeating schedule: only that date, or it and every later one (which also ends the schedule).
+function SeriesDeleteDialog({ task, onOnly, onLater, onCancel }) {
+  useBodyScrollLock();
+  return (
+    <div className="overlay" role="dialog" aria-modal="true" onClick={e => e.target===e.currentTarget && onCancel()}>
+      <div className="modal" style={{maxWidth:380}}>
+        <div className="confirm-body">
+          <div className="ci">🔁</div>
+          <strong>Delete a repeating task</strong>
+          <p>"{task.title}" repeats on a schedule. Delete only this date, or this date and every later one? Dates you already completed are kept.</p>
+        </div>
+        <div className="modal-footer" style={{flexWrap:"wrap",gap:".5rem"}}>
+          <button className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn btn-ghost" onClick={onOnly}>Only this one</button>
+          <button className="btn btn-danger" onClick={onLater}>This and all later</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 function Confirm({ message, onConfirm, onCancel }) {
   useBodyScrollLock();
   return (
@@ -8235,7 +8356,7 @@ function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=
       <div className="field">
         <label>🔁 Repeat {!canRecur && <span style={{fontSize:".65rem",color:"#3B5FBF",background:"#EEF4FF",padding:"1px 6px",borderRadius:"8px",marginLeft:"4px"}}>Plus</span>}</label>
         <select value={data.recurring||""} onChange={e=>f("recurring",e.target.value)}
-          disabled={!canRecur && data.recurring && !basicIntervals.includes(data.recurring)}>
+          disabled={(!canRecur && data.recurring && !basicIntervals.includes(data.recurring)) || !!data.series_id}>
           {canRecur
             ? RECUR_OPTIONS.map(o=><option key={o.value} value={o.value}>{o.label}</option>)
             : [
@@ -8250,12 +8371,55 @@ function TaskForm({ data, onChange, assets=[], planData, onUpgrade, contractors=
             Weekly, biweekly, quarterly & more intervals — upgrade to Plus →
           </div>
         )}
-        {data.recurring && data.recurring !== "" && data.due_date && (
+        {data.recurring && data.recurring !== "" && data.due_date && taskRepeatMode(data) !== "fixed" && (
           <div style={{fontSize:".72rem",color:"var(--rust)",marginTop:"4px",fontWeight:500}}>
             ↻ Next: {new Date(getNextRecurringDate(data.due_date, data.recurring)+"T00:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"})}
           </div>
         )}
+        {data.series_id && (
+          <div style={{fontSize:".74rem",color:"#5E574F",marginTop:"6px",lineHeight:1.5}}>
+            🔁 Part of a repeating schedule. Every date is already on your calendar. To stop it, delete this task and choose "This and all later".
+          </div>
+        )}
       </div>
+      {!data.series_id && seriesStepOk(recurStep(data.recurring)) && data.due_date && (() => {
+        const mode = taskRepeatMode(data);
+        const months = SERIES_MONTH_CHOICES.includes(Number(data._months)) ? Number(data._months) : defaultSeriesMonths(data.recurring);
+        const until = addMonthsISO(data.due_date > localISO() ? data.due_date : localISO(), months);
+        const ahead = recurDatesAfter(data.due_date, data.recurring, data.due_date, until, 80);
+        return (
+          <div className="field s2" role="radiogroup" aria-label="How this task repeats">
+            <label>How should this repeat?</label>
+            <label className={"tf-opt" + (mode==="fixed" ? " on" : "")}>
+              <input type="radio" name="tf-mode" checked={mode==="fixed"} onChange={()=>onChange({...data,_mode:"fixed"})}/>
+              <span><strong>On a fixed schedule</strong><small>Every date is added to your calendar now. Completing one doesn't move the others. Good for pool cleaning, lawn care and anything with set days.</small></span>
+            </label>
+            <label className={"tf-opt" + (mode==="after" ? " on" : "")}>
+              <input type="radio" name="tf-mode" checked={mode==="after"} onChange={()=>onChange({...data,_mode:"after"})}/>
+              <span><strong>After I complete it</strong><small>The next one is added when you mark this one done. Good for filters and anything that depends on when you did it.</small></span>
+            </label>
+            {mode==="fixed" && (
+              <div style={{marginTop:".35rem"}}>
+                <label htmlFor="tf-months">Keep the calendar filled</label>
+                <select id="tf-months" value={months} onChange={e=>onChange({...data,_mode:"fixed",_months:Number(e.target.value)})}>
+                  {SERIES_MONTH_CHOICES.map(m=><option key={m} value={m}>{m} months ahead</option>)}
+                </select>
+                <div style={{fontSize:".74rem",color:"var(--rust)",marginTop:"4px",fontWeight:500}}>
+                  ↻ {ahead.length + 1} dates now{ahead.length ? ", through " + new Date(ahead[ahead.length-1]+"T00:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"}) : ""}. More are added automatically as time passes.
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+      {data.series_id && (
+        <div className="field s2">
+          <label className={"tf-opt" + (data._applyLater ? " on" : "")}>
+            <input type="checkbox" checked={!!data._applyLater} onChange={e=>onChange({...data,_applyLater:e.target.checked})}/>
+            <span><strong>Also change the later dates</strong><small>Applies the title, category, priority, notes, cost, contractor and assigned-to shown here to every later open date in this schedule.</small></span>
+          </label>
+        </div>
+      )}
       <div className="field"><label>Est. Cost ($)</label><input type="number" min="0" value={data.cost||""} onChange={e=>f("cost",e.target.value)} placeholder="0" /></div>
       <div className="field"><label>Contractor</label>
         <ContractorPicker value={data.vendor||""} onChange={v=>f("vendor",v)} contractors={contractors} placeholder="DIY or company name"/>
@@ -15449,11 +15613,15 @@ async function writeTaskWithFallback(payload, run) {
   const variants = [payload];
   if ("assignee_ids" in payload) { const { assignee_ids: _i, ...p1 } = payload; variants.push(p1); }
   if ("assigned_to" in payload) { const { assignee_ids: _i, assigned_to: _a, ...p2 } = payload; variants.push(p2); }
+  // A database without the series columns (v484 SQL not run yet) still saves the task, as "after I complete it".
+  const hasSeriesFields = SERIES_DB_KEYS.some(k => payload[k] != null);
+  if (hasSeriesFields) variants.push(...variants.slice(0).map(v => { const o = { ...v }; SERIES_DB_KEYS.forEach(k => { delete o[k]; }); return o; }));
   let res = { error: true }, used = 0;
   for (; used < variants.length; used++) { res = await run(variants[used]); if (!res.error) break; }
+  const seriesLost = hasSeriesFields && used < variants.length && !("series_id" in variants[used]);
   const lost = used > 0 && !("assigned_to" in variants[used]) && payload.assigned_to ? ", but assignment could not be saved yet"
     : used > 0 && !("assignee_ids" in variants[used]) && (payload.assignee_ids || []).length > 1 ? ", but only the first person was assigned" : "";
-  return { res, used, sent: variants[used] || payload, lost };
+  return { res, used, sent: variants[used] || payload, lost, seriesLost, hasSeriesFields };
 }
 // ─── TASK PHOTOS AND FILES ────────────────────────────────────────────────────
 // A task keeps up to TASK_FILES_MAX photos and PDFs in tasks.attachments, a list of {url, name, kind, size}.
@@ -15479,7 +15647,8 @@ async function saveTaskFiles(taskId, propertyId, data, originalList) {
 }
 // Fields the task form carries, shaped for saving. Assignment is only sent when the form has it.
 function taskFormPayload(d) {
-  const payload = { ...d, asset_id: d.asset_id || null, cost: d.cost === "" || d.cost == null ? null : Number(d.cost) };
+  const payload = { ...d, ...seriesFieldsFor(d), asset_id: d.asset_id || null, cost: d.cost === "" || d.cost == null ? null : Number(d.cost) };
+  SERIES_FORM_KEYS.forEach(k => { delete payload[k]; });
   if (Array.isArray(d.assignee_ids)) { payload.assignee_ids = d.assignee_ids; payload.assigned_to = d.assignee_ids[0] || null; }
   else if ("assigned_to" in d) payload.assigned_to = d.assigned_to || null;
   delete payload.assigned_by; delete payload.assigned_at;
@@ -15522,6 +15691,35 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
   const [whoF, setWhoF] = useState("all");      // all | me | none | <user id> — only shown on shared homes
   const [menuId, setMenuId] = useState(null);   // row whose ⋯ menu is open
   const peopleById = Object.fromEntries(people.map(pp => [pp.id, pp]));
+
+  // Fixed schedules fill themselves in: when a schedule has been created only through a date inside its window, add the next dates.
+  // Runs at most once per schedule per visit. A second device doing the same cannot duplicate a date (unique index on the database).
+  const topUpDone = useRef(new Set());
+  useEffect(() => {
+    if (!tasks.length || !userId || !propertyId) return;
+    const bySeries = {};
+    tasks.forEach(t => { if (t.series_id && t.recur_mode === "fixed" && t.due_date) (bySeries[t.series_id] = bySeries[t.series_id] || []).push(t); });
+    const today = localISO();
+    Object.entries(bySeries).forEach(([sid, rows]) => {
+      if (topUpDone.current.has(sid)) return;
+      const months = Math.max(...rows.map(r => Number(r.series_months) || 0));
+      if (!months) return;                                                  // the schedule was ended
+      const rec = rows[0].recurring;
+      if (!(planData?.recurring === "full" || rec === "monthly")) return;   // same plan rule as choosing the interval
+      const dues = rows.map(r => String(r.due_date).slice(0, 10)).sort();
+      const lastDue = dues[dues.length - 1], anchor = dues[0];
+      const until = rows.map(r => String(r.series_until || "").slice(0, 10)).sort().pop() || "";
+      const filledTo = until > lastDue ? until : lastDue;
+      const target = addMonthsISO(today, months);
+      if (filledTo >= target) return;
+      topUpDone.current.add(sid);
+      const dates = recurDatesAfter(anchor, rec, filledTo, target, 60);
+      if (!dates.length) return;
+      const template = { ...(rows.find(r => String(r.due_date).slice(0, 10) === lastDue) || rows[0]), series_until: target };
+      supabase.from("tasks").insert(dates.map(dt => seriesRowFrom(template, dt, userId, propertyId))).select()
+        .then(({ data, error }) => { if (!error && data) setTasks(prev => [...prev, ...data]); }, () => {});
+    });
+  }, [tasks, planData?.recurring, userId, propertyId]);
 
   // Close a row's ⋯ menu on any outside click
   useEffect(() => {
@@ -15571,13 +15769,18 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       toast("Cost can't be negative","error"); return;
     }
     const cost = editData.cost==="" || editData.cost==null ? null : Number(editData.cost);
+    // A weekly task on a fixed schedule (or an existing task switched to one) becomes the first task of a series.
+    const seriesNew = seriesFieldsFor(editData);
+    const applyLater = !!editData._applyLater && !!editData.series_id;
     const payload = {
       ...editData,
+      ...seriesNew,
       asset_id: editData.asset_id || null,
       cost,
     };
     // Photos and files are saved in a second step after the task (see saveTaskFiles).
     delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
+    SERIES_FORM_KEYS.forEach(k => { delete payload[k]; });
     // Only send assigned_to when the form actually carries it, so accounts that
     // have not had the shared-tasks SQL applied yet keep working unchanged.
     if (Array.isArray(editData.assignee_ids)) { payload.assignee_ids = editData.assignee_ids; payload.assigned_to = editData.assignee_ids[0] || null; }
@@ -15599,6 +15802,10 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     if ("duration_min" in payload) variants.push(...variants.slice(0, baseCount).map(({ duration_min: _d, ...rest }) => rest));
     const afterDur = variants.length;
     if ("due_time" in payload) variants.push(...variants.slice(0, afterDur).map(({ due_time: _t, duration_min: _d, ...rest }) => rest));
+    // A database without the series columns (v484 SQL not run yet) still saves the task, as "after I complete it".
+    const hasSeriesFields = SERIES_DB_KEYS.some(k => payload[k] != null);
+    if (hasSeriesFields) variants.push(...variants.slice(0).map(v => { const o = { ...v }; SERIES_DB_KEYS.forEach(k => { delete o[k]; }); return o; }));
+    const seriesLost = (used) => hasSeriesFields && !("series_id" in variants[used]);
     const timeLost = (used) => ("due_time" in payload && !("due_time" in variants[used])) || ("duration_min" in payload && !("duration_min" in variants[used]));
     const lostWhat = (used) => ("due_time" in payload && !("due_time" in variants[used])) ? "time" : "length";
     const attempt = async (run) => {
@@ -15609,36 +15816,93 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     const manyLost = (used) => used > 0 && !("assignee_ids" in variants[used]) && (payload.assignee_ids || []).length > 1;
     const noteMsg0 = (used, ok) => used === 0 ? ok : (!("assigned_to" in variants[used]) && payload.assigned_to ? ok + ", but assignment could not be saved yet" : manyLost(used) ? ok + ", but only the first person was assigned" : ok);
     const noteMsg = (used, ok) => { const a = noteMsg0(used, ok); return timeLost(used) ? (a === ok ? ok + ", but the " + lostWhat(used) + " could not be saved yet" : a + " and the " + lostWhat(used) + " could not be saved yet") : a; };
+    // Adds the later dates of a new fixed schedule and says how it went.
+    const startSeries = async (firstRow, used) => {
+      if (!hasSeriesFields) return "";
+      if (seriesLost(used)) return ". It will repeat after you complete it. The database update for fixed schedules has not been run yet";
+      const r = await addSeriesLaterRows(firstRow, userId, propertyId);
+      if (r.rows.length) setTasks(prev => [...prev, ...r.rows]);
+      if (!r.ok) return ". The later dates could not be added yet. They will be added the next time you open the app";
+      return ` — ${r.rows.length + 1} dates are on your calendar`;
+    };
     if(editId) {
+      const prevTask = tasks.find(t=>t.id===editId);
+      const becameDone = editData.status === "Completed" && prevTask?.status !== "Completed";
       const { res, used } = await attempt((pl) => supabase.from("tasks").update(pl).eq("id",editId).eq("property_id",propertyId));
-      if(!res.error) { setTasks(tasks.map(t=>t.id===editId?{...t,...variants[used],id:editId}:t)); pingNotifications(); const m = noteMsg(used, "Task updated"); toast(used === 0 ? "Task updated ✓" : m, m.includes(", but") ? "error" : undefined); await saveFilesFor(editId, editData, taskFileList(tasks.find(t=>t.id===editId))); }
+      if(!res.error) {
+        const merged = {...prevTask, ...variants[used], id:editId};
+        setTasks(tasks.map(t=>t.id===editId?{...t,...variants[used],id:editId}:t));
+        pingNotifications();
+        const m = noteMsg(used, "Task updated");
+        let extra = "";
+        if (hasSeriesFields && seriesNew.series_id) extra = await startSeries(merged, used);
+        if (applyLater) {
+          const r = await applyToLaterInSeries(merged, variants[used], propertyId);
+          if (r.ok) setTasks(prev => prev.map(t => (t.series_id === merged.series_id && String(t.due_date) > String(merged.due_date) && t.status !== "Completed") ? { ...t, ...r.patch } : t));
+          else extra += ". The later dates could not be updated";
+        }
+        const bad = m.includes(", but") || /could not/.test(extra);
+        if (becameDone) {
+          // Completing from the edit form does what the circle does: the next repeat, the service log.
+          completionToast(merged, prevTask?.status, await runCompletion(merged));
+          if (bad) toast(m + extra, "error");
+        } else {
+          toast(used === 0 && !extra ? "Task updated ✓" : m + extra, bad ? "error" : undefined);
+        }
+        await saveFilesFor(editId, editData, taskFileList(prevTask));
+      }
       else { toast("Error saving","error"); discardUnsavedTaskFiles(editData); }
     } else {
       const { res, used } = await attempt((pl) => supabase.from("tasks").insert([{...pl,user_id:userId,property_id:propertyId}]).select());
-      if(!res.error&&res.data) { setTasks([...tasks,res.data[0]]); pingNotifications(); const m = noteMsg(used, "Task added"); toast(used === 0 ? "Task added ✓" : m, m.includes(", but") ? "error" : undefined); await saveFilesFor(res.data[0].id, editData, []); }
+      if(!res.error&&res.data) {
+        const first = res.data[0];
+        setTasks([...tasks,first]);
+        pingNotifications();
+        const m = noteMsg(used, "Task added");
+        const extra = await startSeries(first, used);
+        const bad = m.includes(", but") || /could not|not been run/.test(extra);
+        toast(used === 0 && !extra ? "Task added ✓" : m + extra, bad ? "error" : undefined);
+        await saveFilesFor(first.id, editData, []);
+      }
       else { toast("Error adding","error"); discardUnsavedTaskFiles(editData); }
     }
     setModal(false);
   };
 
-  const confirmDel = async () => {
+  const confirmDel = async (scope) => {
+    const sel = tasks.find(x => x.id === confirm);
+    if (scope === "later" && sel?.series_id) {
+      // Delete this and every later open date of a fixed schedule, and mark the schedule as ended so it does not refill.
+      const isGone = (x) => x.series_id === sel.series_id && String(x.due_date) >= String(sel.due_date) && x.status !== "Completed";
+      const filesGone = tasks.filter(isGone).flatMap(x => taskFileList(x)).map(x => x.url);
+      const { error: dErr } = await supabase.from("tasks").delete().eq("series_id", sel.series_id).eq("property_id", propertyId).gte("due_date", sel.due_date).neq("status", "Completed");
+      if (!dErr) {
+        await supabase.from("tasks").update({ series_months: 0 }).eq("series_id", sel.series_id).eq("property_id", propertyId);
+        setTasks(tasks.filter(x => !isGone(x)).map(x => x.series_id === sel.series_id ? { ...x, series_months: 0 } : x));
+        toast("This and all later tasks deleted","error"); removeStoredFiles(filesGone);
+      } else toast("Couldn't delete the schedule","error");
+      setConfirm(null);
+      return;
+    }
     const goneFiles = taskFileList(tasks.find(t=>t.id===confirm)).map(x => x.url);
     const {error} = await supabase.from("tasks").delete().eq("id",confirm).eq("property_id",propertyId);
     if(!error) { setTasks(tasks.filter(t=>t.id!==confirm)); toast("Task deleted","error"); removeStoredFiles(goneFiles); }
     setConfirm(null);
   };
 
-  const toggleStatus = async (t, s) => {
-    const {error} = await supabase.from("tasks").update({status:s}).eq("id",t.id).eq("property_id",propertyId);
-    if(!error) {
-      setTasks(tasks.map(x=>x.id===t.id?{...x,status:s}:x));
-      if (s === "Completed") pingNotifications();
-      const prevStatus = t.status;
-      let nextId = null, logId = null, prevServiced = null, toastMsg = `Marked as ${s} ✓`;
+  // Everything that follows a task being completed: the next repeat and the auto service log.
+  // Used by the circle and menu, and by the edit form, so completing a task either way does the same things.
+  // Returns what Undo needs.
+  const runCompletion = async (t) => {
+    const s = "Completed";
+    {
+      let nextId = null, logId = null, prevServiced = null, toastMsg = "Marked as Completed ✓";
 
-      // Auto-create next occurrence when a recurring task is completed
-      if (s === "Completed" && t.recurring && t.recurring !== "") {
-        const nextDate = getNextRecurringDate(t.due_date || localISO(), t.recurring);
+      // "After I complete it" repeats: create the next one. A fixed schedule already has all its dates, so it creates nothing.
+      if (t.recurring && t.recurring !== "" && !(t.series_id && t.recur_mode === "fixed")) {
+        let nextDate = getNextRecurringDate(t.due_date || localISO(), t.recurring);
+        // Finished late: skip dates that already passed, so the new task is not overdue the moment it is created.
+        for (let i = 0; nextDate && nextDate < localISO() && i < 400; i++) nextDate = getNextRecurringDate(nextDate, t.recurring);
         if (nextDate) {
           const nextPayload = {
             title:     t.title,
@@ -15687,24 +15951,37 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         if(sl) setServiceLogs(sl);
       }
 
-      // Completing a task offers Undo: puts the status back and removes anything
-      // completion created (the next recurring copy, the auto service log).
+      return { nextId, logId, prevServiced, toastMsg };
+    }
+  };
+  // The toast after a completion, with Undo: puts the status back and removes anything completion created
+  // (the next recurring copy, the auto service log).
+  const completionToast = (t, prevStatus, eff) => {
+    const { nextId, logId, prevServiced, toastMsg } = eff;
+    const undo = async () => {
+      await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
+      if (nextId) await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
+      setTasks(ts => ts.filter(x=>x.id!==nextId).map(x=>x.id===t.id?{...x,status:prevStatus}:x));
+      if (logId) {
+        await supabase.from("asset_service_log").delete().eq("id",logId);
+        await supabase.from("warranties").update({last_serviced: prevServiced}).eq("id",t.asset_id).eq("property_id",propertyId);
+        const {data: sl2} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
+        if (sl2) setServiceLogs(sl2);
+      }
+      toast("Undone — task is back ✓");
+    };
+    toast(toastMsg, "success", { action:{ label:"Undo", onClick:undo } });
+  };
+
+  const toggleStatus = async (t, s) => {
+    const {error} = await supabase.from("tasks").update({status:s}).eq("id",t.id).eq("property_id",propertyId);
+    if(!error) {
+      setTasks(tasks.map(x=>x.id===t.id?{...x,status:s}:x));
       if (s === "Completed") {
-        const undo = async () => {
-          await supabase.from("tasks").update({status:prevStatus}).eq("id",t.id).eq("property_id",propertyId);
-          if (nextId) await supabase.from("tasks").delete().eq("id",nextId).eq("property_id",propertyId);
-          setTasks(ts => ts.filter(x=>x.id!==nextId).map(x=>x.id===t.id?{...x,status:prevStatus}:x));
-          if (logId) {
-            await supabase.from("asset_service_log").delete().eq("id",logId);
-            await supabase.from("warranties").update({last_serviced: prevServiced}).eq("id",t.asset_id).eq("property_id",propertyId);
-            const {data: sl2} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
-            if (sl2) setServiceLogs(sl2);
-          }
-          toast("Undone — task is back ✓");
-        };
-        toast(toastMsg, "success", { action:{ label:"Undo", onClick:undo } });
+        pingNotifications();
+        completionToast(t, t.status, await runCompletion(t));
       } else {
-        toast(toastMsg);
+        toast(`Marked as ${s} ✓`);
       }
     }
   };
@@ -15728,10 +16005,24 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     if (d === null) return "none";
     return d <= 7 ? "week" : "later";
   };
-  const bucketCounts = tasks.reduce((acc, t) => { const b = bucketOf(t); acc[b] = (acc[b]||0) + 1; return acc; }, {});
+  // A fixed schedule shows only its next open date in this list (the calendar shows every date), plus how many more follow.
+  const { listTasks, seriesMore } = useMemo(() => {
+    const isFixedOpen = (t) => t.series_id && t.recur_mode === "fixed" && t.status !== "Completed" && t.due_date;
+    const head = {};
+    tasks.forEach(t => { if (isFixedOpen(t) && (!head[t.series_id] || String(t.due_date) < String(head[t.series_id].due_date))) head[t.series_id] = t; });
+    const more = {};
+    const kept = tasks.filter(t => {
+      if (!isFixedOpen(t)) return true;
+      if (head[t.series_id].id === t.id) return true;
+      more[t.series_id] = (more[t.series_id] || 0) + 1;
+      return false;
+    });
+    return { listTasks: kept, seriesMore: more };
+  }, [tasks]);
+  const bucketCounts = listTasks.reduce((acc, t) => { const b = bucketOf(t); acc[b] = (acc[b]||0) + 1; return acc; }, {});
   const needle = q.trim().toLowerCase();
 
-  let filtered = tasks.filter(t => {
+  let filtered = listTasks.filter(t => {
     const statusMatch = statusF === "All" ? true
       : statusF === "Active" ? t.status !== "Completed"
       : t.status === "Completed";
@@ -15785,6 +16076,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
               <span className="task-meta-pill" style={{background:t.priority==="Urgent"?"var(--red-light)":t.priority==="High"?"#FBF0E8":"var(--sage-light)",color:t.priority==="Urgent"?"var(--red)":t.priority==="High"?"var(--rust)":"var(--sage)"}}>{t.priority}</span>
             )}
             {t.recurring && <span className="task-meta-pill" style={{background:"var(--sky-light)",color:"var(--sky)"}}>↻ {t.recurring}</span>}
+            {t.series_id && t.status !== "Completed" && seriesMore[t.series_id] > 0 && <span className="task-meta-pill" style={{background:"var(--cream2)",color:"#7A7370"}}>+{seriesMore[t.series_id]} more on the calendar</span>}
             {t.vendor && <span className="task-meta-pill" style={{background:"var(--cream2)",color:"#7A7370"}}>{t.vendor}</span>}
             {t.cost>0 && <span className="task-meta-pill" style={{background:"var(--cream2)",color:"#7A7370"}}>{fmt$(t.cost)}</span>}
             {taskFileList(t).length > 0 && <span className="task-meta-pill" title={`${taskFileList(t).length} photo${taskFileList(t).length===1?"":"s"} or file${taskFileList(t).length===1?"":"s"} attached`} style={{background:"var(--cream2)",color:"#7A7370",display:"inline-flex",alignItems:"center",gap:3}}><PaperclipIcon size={12}/>{taskFileList(t).length}</span>}
@@ -16029,7 +16321,12 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       </div>
 
       {modal && <Modal title={editId?"Edit Task":"New Task"} onClose={closeTaskModal} onSave={save}><TaskForm data={editData} onChange={setEditData} assets={assets} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people} userId={userId}/></Modal>}
-      {confirm && <Confirm message="This task will be permanently deleted." onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+      {confirm && (() => {
+        const ct = tasks.find(x => x.id === confirm);
+        return (ct?.series_id && ct.status !== "Completed")
+          ? <SeriesDeleteDialog task={ct} onOnly={()=>confirmDel("one")} onLater={()=>confirmDel("later")} onCancel={()=>setConfirm(null)}/>
+          : <Confirm message="This task will be permanently deleted." onConfirm={()=>confirmDel("one")} onCancel={()=>setConfirm(null)}/>;
+      })()}
     </div>
   );
 }
@@ -17502,11 +17799,20 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     if (!newTaskData.title?.trim()) { toast("Please enter a task title","error"); return; }
     if (newTaskData.cost !== "" && newTaskData.cost != null && Number(newTaskData.cost) < 0) { toast("Cost can't be negative","error"); return; }
     const payload = { ...taskFormPayload(newTaskData), title: newTaskData.title.trim() };
-    const { res, lost } = await writeTaskWithFallback(payload, (pl) => supabase.from("tasks").insert([{...pl, user_id: userId, property_id: propertyId}]).select());
+    const { res, lost, seriesLost, hasSeriesFields } = await writeTaskWithFallback(payload, (pl) => supabase.from("tasks").insert([{...pl, user_id: userId, property_id: propertyId}]).select());
     if (!res.error && res.data) {
       setTasks(prev => [res.data[0], ...prev]);
       pingNotifications();
-      toast("Task scheduled ✓ — find it on the Tasks tab" + lost, lost ? "error" : undefined);
+      let extra = "";
+      if (hasSeriesFields && payload.series_id) {
+        if (seriesLost) extra = ". It will repeat after you complete it. The database update for fixed schedules has not been run yet";
+        else {
+          const r = await addSeriesLaterRows(res.data[0], userId, propertyId);
+          if (r.rows.length) setTasks(prev => [...prev, ...r.rows]);
+          extra = r.ok ? `. ${r.rows.length + 1} dates added to your calendar` : ". The later dates could not be added yet. They will be added the next time you open the app";
+        }
+      }
+      toast("Task scheduled ✓ — find it on the Tasks tab" + lost + extra, (lost || /could not|not been run/.test(extra)) ? "error" : undefined);
       const filesData = newTaskData, newId = res.data[0].id;
       setNewTaskData(null);
       const r = await saveTaskFiles(newId, propertyId, filesData, []);
@@ -17520,11 +17826,26 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     if (!taskEditData.title?.trim()) { toast("Please enter a task title","error"); return; }
     if (taskEditData.cost !== "" && taskEditData.cost != null && Number(taskEditData.cost) < 0) { toast("Cost can't be negative","error"); return; }
     const payload = taskFormPayload(taskEditData);
-    const { res, sent, lost } = await writeTaskWithFallback(payload, (pl) => supabase.from("tasks").update(pl).eq("id",editingTask.id).eq("property_id",propertyId));
+    const { res, sent, lost, seriesLost, hasSeriesFields } = await writeTaskWithFallback(payload, (pl) => supabase.from("tasks").update(pl).eq("id",editingTask.id).eq("property_id",propertyId));
     if (!res.error) {
       setTasks(tasks.map(t => t.id===editingTask.id ? {...t,...sent,id:editingTask.id} : t));
       pingNotifications();
-      toast("Task updated ✓" + lost, lost ? "error" : undefined);
+      const merged = { ...editingTask, ...sent, id: editingTask.id };
+      let extra = "";
+      if (hasSeriesFields && payload.series_id && !editingTask.series_id) {
+        if (seriesLost) extra = ". It will repeat after you complete it. The database update for fixed schedules has not been run yet";
+        else {
+          const r = await addSeriesLaterRows(merged, userId, propertyId);
+          if (r.rows.length) setTasks(prev => [...prev, ...r.rows]);
+          extra = r.ok ? `. ${r.rows.length + 1} dates added to your calendar` : ". The later dates could not be added yet. They will be added the next time you open the app";
+        }
+      }
+      if (taskEditData._applyLater && editingTask.series_id) {
+        const r = await applyToLaterInSeries(merged, sent, propertyId);
+        if (r.ok) setTasks(prev => prev.map(t => (t.series_id === merged.series_id && String(t.due_date) > String(merged.due_date) && t.status !== "Completed") ? { ...t, ...r.patch } : t));
+        else extra += ". The later dates could not be updated";
+      }
+      toast("Task updated ✓" + lost + extra, (lost || /could not|not been run/.test(extra)) ? "error" : undefined);
       const filesData = taskEditData, taskId = editingTask.id, orig = taskFileList(editingTask);
       setEditingTask(null);
       const r = await saveTaskFiles(taskId, propertyId, filesData, orig);
