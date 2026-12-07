@@ -2596,6 +2596,7 @@ img,.lp-root img{max-width:100%;height:auto}
 .lp-root .stat-n{font-family:var(--display);font-weight:600;font-size:clamp(2rem,3.5vw,2.8rem);color:var(--pine);line-height:1;letter-spacing:-.02em;white-space:nowrap}
 .lp-root .stat-n .suf{color:var(--terracotta);font-size:.52em;letter-spacing:-.01em;vertical-align:.1em}
 .lp-root .stat-l{font-size:.82rem;color:var(--ink-soft);margin-top:.5rem;font-weight:500}
+.lp-root .stat-src{display:block;font-size:.68rem;font-weight:400;opacity:.8;margin-top:.2rem}
 
 /* ---------- MARQUEE ---------- */
 .lp-root .qs{background:var(--pine);color:var(--linen);padding:34px 0;overflow:hidden;position:relative}
@@ -5648,7 +5649,7 @@ function LandingPage({ onSignIn, onSignUp }) {
           <div className="rv">
             <span className="hero-badge"><span className="pdot"/> Free to join — no credit card</span>
             <h1>Your home,<br/><em>kept well.</em></h1>
-            <p className="hero-p">The average homeowner spends over $13,000 a year on their home — and tracks almost none of it. Steadwell changes that. Type your address and we fill in the rest.</p>
+            <p className="hero-p">Homeowners spend over $12,000 a year on home projects — and track almost none of it. Steadwell changes that. Type your address and we fill in the rest.</p>
             <button className="hero-addr" onClick={onSignUp} aria-label="Get started free — enter your address">
               <span className="pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span>
               <span className="typed">{typed}<span className="caret"/></span>
@@ -5707,7 +5708,7 @@ function LandingPage({ onSignIn, onSignUp }) {
       <section className="stats">
         <div className="wrap">
           <div className="stats-in rv">
-            <div className="stat-cell"><div className="stat-n">$13,000<span className="suf">+</span></div><div className="stat-l">Avg. annual home spend</div></div>
+            <div className="stat-cell"><div className="stat-n">$12,000<span className="suf">+</span></div><div className="stat-l">Avg. yearly spend on home projects<span className="stat-src">Angi State of Home Spending, 2025</span></div></div>
             <div className="stat-cell"><div className="stat-n">$0</div><div className="stat-l">Free to get started</div></div>
             <div className="stat-cell"><div className="stat-n"><span className="cnt" data-to="10">10</span><span className="suf"> min</span></div><div className="stat-l">To set up your home</div></div>
             <div className="stat-cell"><div className="stat-n">1<span className="suf"> scan</span></div><div className="stat-l">To log any appliance</div></div>
@@ -34773,7 +34774,7 @@ function LPPlanTiles({ plans = [], maxWidth }) {
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,230px),1fr))",gap:16,maxWidth:maxWidth||"none",margin:"0 auto"}}>
         {plans.map((p,i)=>(
           <LPCard key={i} style={{display:"flex",flexDirection:"column",padding:"22px 22px 20px",border:p.popular?"2px solid #C16140":"1px solid #E6DECF"}}>
-            <div style={{fontSize:".72rem",fontWeight:700,color:"#C16140",textTransform:"uppercase",letterSpacing:".05em",marginBottom:8,minHeight:12,visibility:p.popular?"visible":"hidden"}}>Most popular</div>
+            <div style={{fontSize:".72rem",fontWeight:700,color:"#C16140",textTransform:"uppercase",letterSpacing:".05em",marginBottom:8,minHeight:12,visibility:p.popular?"visible":"hidden"}} aria-hidden={p.popular ? undefined : "true"}>{p.popular ? "Most popular" : "\u00A0"}</div>
             <h3 style={{fontWeight:700,fontSize:"1rem",color:"#234A3D",margin:"0 0 4px"}}>{p.plan}</h3>
             <div style={{fontSize:"1.6rem",fontWeight:700,marginBottom:2,color:"#2A2723"}}>{p.price}<span style={{fontSize:".78rem",fontWeight:500,color:"#7A7370"}}>{p.period}</span></div>
             <div aria-hidden={p.annual ? undefined : "true"} style={{fontSize:".78rem",color:"#7A7370",marginBottom:10,minHeight:16,visibility:p.annual?"visible":"hidden"}}>{p.annual || "\u00A0"}</div>
@@ -38176,7 +38177,7 @@ function WarrantyTrackerPage() {
               {plan:"Pro",price:"$14.99",period:"/mo",annual:"or $119.99/year",desc:"Everything in Plus, plus up to 3 properties and shared access with task assignment.",cta:"Start Pro",popular:false},
             ].map((p,i)=>(
               <LPCard key={i} style={{display:"flex",flexDirection:"column",border:p.popular?"2px solid #C16140":"1px solid #E6DECF"}}>
-                <div style={{fontSize:".62rem",fontWeight:700,color:"#C16140",textTransform:"uppercase",letterSpacing:".05em",marginBottom:8,minHeight:12,visibility:p.popular?"visible":"hidden"}}>Most popular</div>
+                <div style={{fontSize:".62rem",fontWeight:700,color:"#C16140",textTransform:"uppercase",letterSpacing:".05em",marginBottom:8,minHeight:12,visibility:p.popular?"visible":"hidden"}} aria-hidden={p.popular ? undefined : "true"}>{p.popular ? "Most popular" : "\u00A0"}</div>
                 <div style={{fontWeight:700,color:"#234A3D",marginBottom:4}}>{p.plan}</div>
                 <div style={{fontSize:"1.4rem",fontWeight:700,marginBottom:2}}>{p.price}<span style={{fontSize:".75rem",fontWeight:500}}>{p.period}</span></div>
                 <div aria-hidden={p.annual ? undefined : "true"} style={{fontSize:".78rem",color:"#7A7370",marginBottom:6,minHeight:16,visibility:p.annual?"visible":"hidden"}}>{p.annual || "\u00A0"}</div>
@@ -38202,7 +38203,7 @@ function WarrantyTrackerPage() {
 }
 
 const AISCAN_FAQ = [
-            ["What file types does the scanner accept?","The scanner accepts JPG, PNG, HEIC, WebP, and PDF files up to 50MB. For insurance policies, upload just the declarations page rather than the full policy packet."],
+            ["What file types does the scanner accept?","The scanner accepts JPG, PNG, HEIC, WebP, and PDF files up to 50MB. For insurance policies, upload just the declarations pages (usually the first 1 to 5 pages of the packet) rather than the full policy."],
             ["How accurate is the AI extraction?","Very accurate for clear, well-lit photos of standard receipts and nameplates. You always review the extracted fields before saving, so any errors are easy to catch and correct."],
             ["Does it work on old receipts or faded labels?","It works best on clear, legible documents. Faded thermal receipts or worn nameplates may produce incomplete results — you can always fill in missing fields manually."],
             ["Is AI scanning available on the free plan?","AI scanning is available on Plus and Pro plans. The free plan includes manual entry for all record types."],
@@ -39057,7 +39058,7 @@ function HomeProjectsPage() {
                 </div>
                 <div style={{textAlign:"center",padding:"10px 6px",background:"rgba(35,74,61,.09)",borderRadius:10}}>
                   <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.3rem",fontWeight:600,color:"#234A3D"}}>86%</div>
-                  <div style={{fontSize:".62rem",color:"#234A3D",textTransform:"uppercase",letterSpacing:".06em",marginTop:2}}>Adjusted +13%</div>
+                  <div style={{fontSize:".62rem",color:"#234A3D",textTransform:"uppercase",letterSpacing:".06em",marginTop:2}}>After review, +10 points</div>
                 </div>
               </div>
               <div style={{display:"flex",gap:8}}>
