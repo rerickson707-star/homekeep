@@ -15,7 +15,7 @@ export const BLOG_LOCAL_POSTS = [
     time: "5 min read",
     date: "November 2026",
     iso: "2026-11-06",
-    modified: "2026-11-06",
+    modified: "2026-12-08",
     image: "",
     // Manufacturer lookups below were checked on the manufacturers' own pages on 2026-11-06. Re-check before adding more brands.
     content: `
@@ -42,7 +42,7 @@ export const BLOG_LOCAL_POSTS = [
         <li><strong>Carrier.</strong> Its <a href="https://www.carrier.com/us/en/residential/homeowner-resources/warranty-lookup/" target="_blank" rel="noopener noreferrer">warranty lookup</a> takes a serial number and shows each coverage with its description, length and end date. Carrier notes that the results show general parts warranties only and that other warranties tied to your record may differ.</li>
         <li><strong>Lennox.</strong> Its <a href="https://www.lennox.com/residential/owners/assistance/warranty/" target="_blank" rel="noopener noreferrer">warranty lookup</a> takes the serial number from the equipment label and shows your product's coverage. If nothing comes up, it suggests contacting your installing dealer.</li>
         <li><strong>Rheem.</strong> Its <a href="https://rheem.com/warranty" target="_blank" rel="noopener noreferrer">warranty page</a> says your serial number is required to verify warranty terms and coverage.</li>
-        <li><strong>Whirlpool.</strong> Its <a href="https://producthelp.whirlpool.com/FAQ/Is_My_Appliance_in_Warranty%3F" target="_blank" rel="noopener noreferrer">warranty help page</a> says to use your model number to find the warranty information in its Owner's Center. Your owner's manual also lists the warranty terms.</li>
+        <li><strong>Whirlpool.</strong> See our step-by-step <a href="/blog/whirlpool-warranty-check">Whirlpool warranty guide</a>. Its <a href="https://producthelp.whirlpool.com/FAQ/Is_My_Appliance_in_Warranty%3F" target="_blank" rel="noopener noreferrer">warranty help page</a> says to use your model number to find the warranty information in its Owner's Center. Your owner's manual also lists the warranty terms.</li>
       </ul>
       <p>Not every brand has an online lookup, and these pages change, so treat this list as a starting point. Stick to the manufacturer's own site or phone line, and be cautious with third-party "warranty lookup" sites that ask for payment or personal information. When you contact the manufacturer, have ready the model number, serial number, purchase date, and a description of any problem.</p>
 
@@ -168,6 +168,100 @@ export const BLOG_LOCAL_POSTS = [
       <h3>Who is responsible for maintenance in a rental?</h3>
       <p>Generally the landlord keeps the property habitable and maintains major systems, and the tenant is responsible for damage they cause, but the exact split depends on the lease and your state's law. Our <a href="/blog/landlord-property-maintenance-tracking">landlord guide</a> covers how the rules vary by state.</p>
       <p><em>This article is general information, not legal or tax advice. Check current rules for your state and ask a professional about your situation.</em></p>
+    `,
+  },
+  {
+    slug: "whirlpool-warranty-check",
+    title: "How to Check Your Whirlpool Warranty",
+    description: "How to check if your Whirlpool appliance is under warranty: how long coverage lasts, where the model and serial numbers are, and what proof you need.",
+    tag: "Appliances",
+    time: "6 min read",
+    date: "December 2026",
+    iso: "2026-12-08",
+    modified: "2026-12-08",
+    image: "",
+    // Whirlpool details below were checked on whirlpool.com and producthelp.whirlpool.com on 2026-12-08. Re-check before editing.
+    content: `
+      <p><strong>Quick answer:</strong> Whirlpool's limited warranty on major appliances typically lasts one year and covers factory-specified parts and repair labor. Some refrigerators get longer coverage on the sealed cooling system. To check your coverage, find the model and serial number on the appliance, find your proof of purchase, then look up the warranty with your model number in Whirlpool's Owner's Center or your owner's manual. If you are still unsure, call Whirlpool's customer service.</p>
+      <p>Terms differ by appliance and model, so your own warranty document always has the final word.</p>
+
+      <h2>How long a Whirlpool warranty lasts</h2>
+      <p>Whirlpool says its limited warranty <a href="https://producthelp.whirlpool.com/FAQ/Is_My_Appliance_in_Warranty%3F" target="_blank" rel="noopener noreferrer">typically lasts a year from the date of purchase</a>, and the length depends on the type of appliance. Its <a href="https://www.whirlpool.com/blog/kitchen/warranties.html" target="_blank" rel="noopener noreferrer">guide to appliance warranty coverage</a> breaks it down by product:</p>
+      <ul>
+        <li><strong>Washers and dryers:</strong> one year.</li>
+        <li><strong>Refrigerators:</strong> one year on parts, 30 days on water filters, and on some models, years 2 through 5 on sealed refrigeration parts such as the compressor, evaporator and condenser. In one current Whirlpool warranty document, that longer sealed-system coverage applies to French door bottom-mount and side-by-side refrigerators.</li>
+        <li><strong>Dishwashers:</strong> one year.</li>
+        <li><strong>Ranges, ovens, cooktops and microwaves:</strong> one year on factory-specified parts and the repair labor to install them.</li>
+      </ul>
+      <p>Whirlpool's coverage guide describes the start as the date of delivery, while its warranty FAQ says the date of purchase. Your warranty sheet states which applies to your appliance.</p>
+
+      <h2>Step 1: Find the model and serial number</h2>
+      <p>Whirlpool's <a href="https://www.whirlpool.com/content/whirlpoolv2/en_us/services/contact-us/find-your-model---serial-number.html" target="_blank" rel="noopener noreferrer">model and serial number guide</a> lists where the label usually sits:</p>
+      <ul>
+        <li><strong>Refrigerator:</strong> inside, on a wall of the fresh food section</li>
+        <li><strong>Dishwasher:</strong> inside, on the rim of the door opening</li>
+        <li><strong>Washer and dryer:</strong> inside the door, on the rim</li>
+        <li><strong>Range:</strong> inside the oven drawer or on the oven rim</li>
+        <li><strong>Wall oven:</strong> inside the oven door, on the rim</li>
+        <li><strong>Microwave:</strong> inside, on the rim</li>
+        <li><strong>Cooktop:</strong> on the underside of the unit</li>
+      </ul>
+      <p>Take a clear photo of the label. Whirlpool's warranty excludes appliances whose original model or serial numbers have been removed, altered or cannot easily be read, so keep that label intact. Our guide to <a href="/blog/find-appliance-serial-number">finding an appliance's serial number</a> covers other brands too.</p>
+
+      <h2>Step 2: Find your proof of purchase</h2>
+      <p>Whirlpool's warranty documents state that proof of purchase is required to get warranty service, and its coverage guide says the proof should show the retailer's name and address. Check these places:</p>
+      <ul>
+        <li>The store receipt or order confirmation email</li>
+        <li>The retailer's online order history</li>
+        <li>Card or bank statements showing the purchase</li>
+        <li>Your closing papers or the builder's appliance list, if the appliance came with a new home</li>
+      </ul>
+
+      <h2>Step 3: Look up your coverage</h2>
+      <ul>
+        <li><strong>Online:</strong> Whirlpool says to use your model number to find the warranty and other literature in its <a href="https://www.whirlpool.com/owners.html" target="_blank" rel="noopener noreferrer">Owner's Center</a>. You can also search the <a href="https://www.whirlpool.com/services/manuals.html" target="_blank" rel="noopener noreferrer">manuals and literature page</a> by model number.</li>
+        <li><strong>Paperwork:</strong> the limited warranty sheet and owner's manual that came with the appliance list the exact terms.</li>
+        <li><strong>Phone:</strong> Whirlpool lists 1-866-698-2538 for its Customer eXperience Center in the US. Have the model number, serial number, purchase date and a short description of the problem ready.</li>
+      </ul>
+
+      <h2>Can you check a Whirlpool warranty by serial number?</h2>
+      <p>On the Whirlpool help pages we checked on December 8, 2026, we did not find an online tool that shows warranty status from a serial number alone. Whirlpool points owners to the model number and the warranty documents instead. You will still need the serial number when you request service, so record both. Some other brands, including Carrier and Lennox, do offer serial number lookups. See our guide to <a href="/blog/how-to-look-up-appliance-warranty">looking up any appliance warranty</a>.</p>
+
+      <h2>What the Whirlpool warranty does not cover</h2>
+      <p>Whirlpool's warranty documents list exclusions. Among them:</p>
+      <ul>
+        <li>Commercial or multi-family use</li>
+        <li>Improper installation or maintenance</li>
+        <li>Consumable parts such as filters, bulbs and batteries (outside any specific filter coverage)</li>
+        <li>Damage from accidents, misuse, fire or floods</li>
+        <li>Cosmetic damage that is not reported within 30 days</li>
+        <li>Food loss and other incidental damage</li>
+      </ul>
+      <p>Read your own warranty sheet for the full list.</p>
+
+      <h2>Should you register your Whirlpool appliance?</h2>
+      <p>Whirlpool invites owners to register at <a href="https://register.whirlpool.com" target="_blank" rel="noopener noreferrer">register.whirlpool.com</a> or by phone. It lists faster warranty service, a record for insurance claims and safety notices as benefits. Registering does not replace your proof of purchase, so keep the receipt as well.</p>
+
+      <h2>What about extended service plans?</h2>
+      <p>Whirlpool sells <a href="https://www.whirlpool.com/services/service-plans.html" target="_blank" rel="noopener noreferrer">extended service plans</a> that start after the original warranty ends. Compare the price with your appliance's age and repair history before you buy, and check what your credit card or home warranty already covers.</p>
+
+      <h2>Keep track of your Whirlpool warranty with Steadwell</h2>
+      <p>The hard part is not the lookup. It is having the model number, serial number and purchase date when the appliance breaks a year later. Steadwell's <a href="/warranty-tracker">warranty tracker</a> is free on every plan: save each appliance with its model, serial number, purchase date and receipt, and Steadwell emails you before the warranty ends and checks the model against federal recalls.</p>
+      <p>On Plus and Pro, <a href="/ai-scan">AI scanning</a> reads the model and serial number from a photo of the label, and Smart Fill can find the manual and typical upkeep for that model. Suggestions are always shown for you to review before anything is saved.</p>
+
+      <h2>Frequently asked questions</h2>
+      <h3>How do I check if my Whirlpool appliance is still under warranty?</h3>
+      <p>Find the model and serial number on the appliance, find your proof of purchase, and look up the warranty by model number in Whirlpool's Owner's Center or your owner's manual. You can also call Whirlpool's customer service.</p>
+      <h3>How long is the Whirlpool warranty?</h3>
+      <p>Typically one year on major appliances, covering factory-specified parts and repair labor. Some refrigerators add coverage on sealed refrigeration parts for years 2 through 5. Check your warranty sheet for your model.</p>
+      <h3>Can I look up a Whirlpool warranty by serial number?</h3>
+      <p>We did not find an online serial number lookup on Whirlpool's help pages. Whirlpool directs owners to the model number and the warranty documents, and asks for the serial number when you request service.</p>
+      <h3>Do I need a receipt for a Whirlpool warranty claim?</h3>
+      <p>Whirlpool's warranty documents say proof of purchase is required for warranty service. If you lost the receipt, try the retailer's order history or your card statements.</p>
+      <h3>Does the Whirlpool warranty cover the refrigerator compressor?</h3>
+      <p>For one year on all models. On some models, including French door bottom-mount and side-by-side refrigerators in one current warranty document, sealed system parts like the compressor are covered for years 2 through 5. Check your model's warranty.</p>
+      <h3>Where is the serial number on a Whirlpool refrigerator?</h3>
+      <p>Whirlpool says it is usually on an inside wall of the refrigerator. For other appliances, see the list above.</p>
     `,
   },
 ];
