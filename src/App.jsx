@@ -21712,10 +21712,52 @@ const AH_BUCKETS = [
 const ahBucketOf = e => e._isBill ? "utilities" : e.fixed_ref ? "fixed" : e.project_id ? "projects"
   : (e._isServiceLog || /^Task #/.test(String(e.notes || ""))) ? "maintenance" : "repairs";
 const ahAddDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return localISO(d); };
+// ── Period (v501): any date range. Spending and completed tasks follow the range; overdue, next 30 days, next up and
+// warranties are always as of today.
+const AH_PERIODS = [
+  { key: "ytd", label: "This year so far" }, { key: "last30", label: "Last 30 days" }, { key: "last90", label: "Last 90 days" },
+  { key: "last12", label: "Last 12 months" }, { key: "thisMonth", label: "This month" }, { key: "lastMonth", label: "Last month" },
+  { key: "month", label: "Pick a month" }, { key: "year", label: "Pick a year" }, { key: "custom", label: "Custom dates" },
+];
+const ahMonthEnd = ym => { const [y, m] = ym.split("-").map(Number); return localISO(new Date(y, m, 0)); };
+function ahRangeLabel(from, to) {
+  const d = iso => new Date(iso + "T12:00:00");
+  const md = iso => d(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const mdy = iso => d(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  if (from.slice(5) === "01-01" && to.slice(5) === "12-31" && from.slice(0, 4) === to.slice(0, 4)) return from.slice(0, 4);
+  if (from.slice(8) === "01" && to === ahMonthEnd(from.slice(0, 7))) return d(from).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  if (from === to) return mdy(from);
+  return from.slice(0, 4) === to.slice(0, 4) ? `${md(from)} – ${mdy(to)}` : `${mdy(from)} – ${mdy(to)}`;
+}
+function ahPeriod(kind, { month, year, from, to } = {}, today = localISO()) {
+  const y = today.slice(0, 4), ym = today.slice(0, 7);
+  const lastMonthYm = (() => { const dd = new Date(today + "T12:00:00"); dd.setDate(1); dd.setMonth(dd.getMonth() - 1); return localISO(dd).slice(0, 7); })();
+  let f, t, name;
+  switch (kind) {
+    case "last30": f = ahAddDays(today, -29); t = today; name = "Last 30 days"; break;
+    case "last90": f = ahAddDays(today, -89); t = today; name = "Last 90 days"; break;
+    case "last12": { const dd = new Date(today + "T12:00:00"); dd.setFullYear(dd.getFullYear() - 1); f = ahAddDays(localISO(dd), 1); t = today; name = "Last 12 months"; break; }
+    case "thisMonth": f = ym + "-01"; t = today; name = "This month"; break;
+    case "lastMonth": f = lastMonthYm + "-01"; t = ahMonthEnd(lastMonthYm); name = "Last month"; break;
+    case "month": { const m = /^\d{4}-\d{2}$/.test(month || "") ? month : ym; f = m + "-01"; t = ahMonthEnd(m); name = ""; break; }
+    case "year": { const yy = /^\d{4}$/.test(String(year || "")) ? String(year) : y; f = yy + "-01-01"; t = yy + "-12-31"; name = ""; break; }
+    case "custom": {
+      const ok = v => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+      f = ok(from) ? from : y + "-01-01"; t = ok(to) ? to : today;
+      if (f > t) [f, t] = [t, f];
+      name = ""; break;
+    }
+    default: f = y + "-01-01"; t = today; name = "This year so far";
+  }
+  const range = ahRangeLabel(f, t);
+  return { kind, from: f, to: t, range, label: name ? `${name} (${range})` : range, open: t > today };
+}
 
-function buildHomeSummary({ home, year, today = localISO(), tasks = [], expenses = [], serviceLogs = [], bills = [], utilities = [], assets = [], projects = [] }) {
-  const y = String(year);
-  const items = homeSpendItems({ expenses, serviceLogs, bills, utilities, assets }).filter(e => String(e.date || "").slice(0, 4) === y);
+function buildHomeSummary({ home, year, from, to, today = localISO(), tasks = [], expenses = [], serviceLogs = [], bills = [], utilities = [], assets = [], projects = [] }) {
+  // A date range (from/to); a year alone means that whole calendar year.
+  if (!from || !to) { from = `${year}-01-01`; to = `${year}-12-31`; }
+  const inRange = d => { const v = String(d || "").slice(0, 10); return v >= from && v <= to; };
+  const items = homeSpendItems({ expenses, serviceLogs, bills, utilities, assets }).filter(e => inRange(e.date));
   const spend = {}; AH_BUCKETS.forEach(b => { spend[b.key] = 0; });
   items.forEach(e => { spend[ahBucketOf(e)] += Number(e.amount || 0); });
   const total = AH_BUCKETS.reduce((t, b) => t + spend[b.key], 0);
@@ -21728,11 +21770,13 @@ function buildHomeSummary({ home, year, today = localISO(), tasks = [], expenses
   const in30 = ahAddDays(today, 30);
   const overdue = listed.filter(t => isTaskOverdue(t, today));
   const next30 = listed.filter(t => open(t) && due(t) && due(t) >= today && due(t) <= in30);
-  const restOfYear = listed.filter(t => open(t) && due(t) >= today && due(t).slice(0, 4) === y);
-  const completed = tasks.filter(t => t.status === "Completed" && due(t).slice(0, 4) === y);
+  const restStart = from > today ? from : today;
+  const restOfYear = to >= today ? listed.filter(t => open(t) && due(t) >= restStart && due(t) <= to) : [];
+  const completed = tasks.filter(t => t.status === "Completed" && inRange(due(t)));
   const fixedSeries = new Set(tasks.filter(t => t.series_id && t.recur_mode === "fixed" && open(t)).map(t => t.series_id));
   const repeatingOther = listed.filter(t => open(t) && t.recurring && !(t.series_id && t.recur_mode === "fixed"));
-  const nextUp = listed.filter(t => open(t) && due(t) >= today).sort((a, b) => due(a).localeCompare(due(b))).slice(0, 3)
+  const upcomingAll = listed.filter(t => open(t) && due(t) >= today);
+  const nextUp = upcomingAll.sort((a, b) => due(a).localeCompare(due(b))).slice(0, 3)
     .map(t => ({ title: t.title || "Task", date: due(t) }));
   const soon = ahAddDays(today, 60);
   const warrantiesEnding = assets.filter(a => !a.retired_at && a.expiry_date && String(a.expiry_date).slice(0, 10) >= today && String(a.expiry_date).slice(0, 10) <= soon)
@@ -21740,9 +21784,9 @@ function buildHomeSummary({ home, year, today = localISO(), tasks = [], expenses
   const activeProjects = projects.filter(p => p.status === "In Progress").map(p => p.name || "Project");
   return {
     id: home.id, name: homeShortName(home), address: home.address || "", shared: !!home._shared,
-    year: y, total, spend, count: items.length, biggest: biggest ? { description: biggest.description || "", amount: Number(biggest.amount || 0) } : null,
+    from, to, total, spend, count: items.length, biggest: biggest ? { description: biggest.description || "", amount: Number(biggest.amount || 0) } : null,
     tasks: { overdue: overdue.length, next30: next30.length, restOfYear: restOfYear.length, completed: completed.length,
-      repeating: fixedSeries.size + repeatingOther.length, nextUp, overdueList: overdue.sort((a, b) => due(a).localeCompare(due(b))).slice(0, 3).map(t => ({ title: t.title || "Task", date: due(t) })) },
+      repeating: fixedSeries.size + repeatingOther.length, nextUp, upcomingCount: upcomingAll.length, overdueList: overdue.sort((a, b) => due(a).localeCompare(due(b))).slice(0, 3).map(t => ({ title: t.title || "Task", date: due(t) })) },
     warrantiesEnding, activeProjects,
   };
 }
@@ -21781,70 +21825,105 @@ async function loadHomeData(home) {
 }
 
 // Printable one-page sheet: homes across the top, the same lines for each, and an all-homes column.
-function allHomesHtml({ homes, all, year, today, preparedFor = "" }) {
+function allHomesHtml({ homes, all, period, today, preparedFor = "" }) {
+  const P = period || ahPeriod("ytd", {}, today);
   const esc = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const cut = (v, n) => { const t = String(v == null ? "" : v).replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
   const w$ = v => "$" + Math.round(Number(v || 0)).toLocaleString("en-US");
-  const created = fmtD(today);
-  const multi = homes.length > 1;
-  const cols = homes.length + (multi ? 1 : 0);
-  const head = `<tr><th></th>${homes.map(h => `<th><div class="hn">${esc(h.name)}</div><div class="ha">${esc(h.address.split(",").slice(0, 2).join(","))}</div></th>`).join("")}${multi ? `<th class="all"><div class="hn">All homes</div><div class="ha">${homes.length} properties</div></th>` : ""}</tr>`;
   const n = v => typeof v === "number" ? v.toLocaleString("en-US") : v;
-  const line = (label, vals, allVal, cls = "") => `<tr class="${cls}"><td class="lb">${label}</td>${vals.map(v => `<td class="r">${n(v)}</td>`).join("")}${multi ? `<td class="r all">${n(allVal)}</td>` : ""}</tr>`;
-  const sec = t => `<tr class="sec"><td colspan="${cols + 1}">${esc(t)}</td></tr>`;
-  const list = (arr, fn) => arr.length ? arr.map(fn).join("<br>") : `<span class="none">None</span>`;
+  const created = fmtD(today);
   const short = iso => new Date(iso + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
   const zero = v => v ? w$(v) : `<span class="none">$0</span>`;
-  const rows = [
-    sec(`Spent in ${year}`),
-    line("<b>Total spent</b>", homes.map(h => `<b>${w$(h.total)}</b>`), `<b>${w$(all.total)}</b>`, "tot"),
-    ...AH_BUCKETS.map(b => line(esc(b.label), homes.map(h => zero(h.spend[b.key])), zero(all.spend[b.key]))),
-    line("Biggest single cost", homes.map(h => h.biggest ? `${esc(h.biggest.description)}<br><span class="m">${w$(h.biggest.amount)}</span>` : `<span class="none">None</span>`), "", "txt"),
-    sec("Tasks"),
-    line("Overdue", homes.map(h => h.tasks.overdue ? `<b class="warn">${h.tasks.overdue}</b>` : "0"), all.tasks.overdue ? `<b class="warn">${all.tasks.overdue}</b>` : "0"),
-    line("Due in the next 30 days", homes.map(h => h.tasks.next30), all.tasks.next30),
-    line(`Still scheduled for ${year}`, homes.map(h => h.tasks.restOfYear), all.tasks.restOfYear),
-    line(`Completed in ${year}`, homes.map(h => h.tasks.completed), all.tasks.completed),
-    line("Repeating schedules running", homes.map(h => h.tasks.repeating), all.tasks.repeating),
-    line("Next up", homes.map(h => list(h.tasks.nextUp, t => `${esc(t.title)} <span class="m">${short(t.date)}</span>`)), "", "txt"),
-    ...(homes.some(h => h.tasks.overdueList.length) ? [line("Overdue tasks", homes.map(h => list(h.tasks.overdueList, t => `${esc(t.title)} <span class="m">${short(t.date)}</span>`)), "", "txt")] : []),
-    sec("Also worth knowing"),
-    line("Warranties ending in 60 days", homes.map(h => list(h.warrantiesEnding, w => `${esc(w.item)} <span class="m">${short(w.date)}</span>`)), "", "txt"),
-    line("Projects in progress", homes.map(h => list(h.activeProjects, p => esc(p))), "", "txt"),
-  ].join("");
-  return `<!doctype html><html><head><meta charset="utf-8"><title>All homes summary ${esc(year)}</title>
+  // Lists stay short so every column keeps the same shape: three lines, then "+ N more".
+  const list = (arr, fn, total = arr.length) => !arr.length ? `<span class="none">None</span>`
+    : arr.slice(0, 3).map(fn).join("<br>") + (total > 3 ? `<br><span class="m">+ ${n(total - 3)} more</span>` : "");
+  const taskLine = t => `${esc(cut(t.title, 44))} <span class="m">${short(t.date)}</span>`;
+  // Four homes fit across a page. More homes continue on further pages, four at a time; the all-homes figures come first.
+  const PER = 4;
+  const groups = [];
+  for (let i = 0; i < homes.length; i += PER) groups.push(homes.slice(i, i + PER));
+  const wide = homes.length > PER;
+  const showAllCol = !wide && homes.length > 1;
+  const table = (hs) => {
+    const cols = hs.length + (showAllCol ? 1 : 0);
+    const head = `<tr><th></th>${hs.map(h => `<th><div class="hn">${esc(cut(h.name, 38))}</div><div class="ha">${esc(cut(h.address.split(",")[0], 40))}</div></th>`).join("")}${showAllCol ? `<th class="all"><div class="hn">All homes</div><div class="ha">${homes.length} properties</div></th>` : ""}${!showAllCol && hs.length < PER && wide ? `<th></th>`.repeat(PER - hs.length) : ""}</tr>`;
+    const pad = !showAllCol && wide ? `<td></td>`.repeat(PER - hs.length) : "";
+    const line = (label, vals, allVal, cls = "") => `<tr class="${cls}"><td class="lb">${label}</td>${vals.map(v => `<td class="r">${n(v)}</td>`).join("")}${showAllCol ? `<td class="r all">${n(allVal)}</td>` : pad}</tr>`;
+    const sec = t => `<tr class="sec"><td colspan="${(wide ? PER : cols) + 1}">${esc(t)}</td></tr>`;
+    return `<table><thead>${head}</thead><tbody>${[
+      sec("Spent in this period"),
+      line("<b>Total spent</b>", hs.map(h => `<b>${w$(h.total)}</b>`), `<b>${w$(all.total)}</b>`, "tot"),
+      ...AH_BUCKETS.map(b => line(esc(b.label), hs.map(h => zero(h.spend[b.key])), zero(all.spend[b.key]))),
+      line("Biggest single cost", hs.map(h => h.biggest ? `${esc(cut(h.biggest.description, 60))}<br><span class="m">${w$(h.biggest.amount)}</span>` : `<span class="none">None</span>`), "", "txt"),
+      sec("Tasks"),
+      line("Overdue", hs.map(h => h.tasks.overdue ? `<b class="warn">${n(h.tasks.overdue)}</b>` : "0"), all.tasks.overdue ? `<b class="warn">${n(all.tasks.overdue)}</b>` : "0"),
+      line("Due in the next 30 days", hs.map(h => h.tasks.next30), all.tasks.next30),
+      ...(P.open ? [line("Still scheduled in this period", hs.map(h => h.tasks.restOfYear), all.tasks.restOfYear)] : []),
+      line("Completed in this period", hs.map(h => h.tasks.completed), all.tasks.completed),
+      line("Repeating schedules running", hs.map(h => h.tasks.repeating), all.tasks.repeating),
+      line("Next up", hs.map(h => list(h.tasks.nextUp, taskLine, h.tasks.upcomingCount ?? h.tasks.nextUp.length)), "", "txt"),
+      ...(hs.some(h => h.tasks.overdueList.length) ? [line("Overdue tasks", hs.map(h => list(h.tasks.overdueList, taskLine, h.tasks.overdue)), "", "txt")] : []),
+      sec("Also worth knowing"),
+      line("Warranties ending in 60 days", hs.map(h => list(h.warrantiesEnding, w => `${esc(cut(w.item, 40))} <span class="m">${short(w.date)}</span>`)), "", "txt"),
+      line("Projects in progress", hs.map(h => list(h.activeProjects, p => esc(cut(p, 44)))), "", "txt"),
+    ].join("")}</tbody></table>`;
+  };
+  const kpi = (label, val, cls = "") => `<div class="k"><div class="kv ${cls}">${val}</div><div class="kl">${esc(label)}</div></div>`;
+  const overview = wide ? `<div class="ov"><div class="ovh">All ${homes.length} homes</div><div class="kpis">${kpi("Spent in this period", w$(all.total))}${AH_BUCKETS.map(b => kpi(b.label, w$(all.spend[b.key]))).join("")}</div>
+    <div class="kpis">${kpi("Overdue tasks", n(all.tasks.overdue), all.tasks.overdue ? "warn" : "")}${kpi("Due in the next 30 days", n(all.tasks.next30))}${P.open ? kpi("Still scheduled in this period", n(all.tasks.restOfYear)) : ""}${kpi("Completed in this period", n(all.tasks.completed))}${kpi("Repeating schedules", n(all.tasks.repeating))}<div class="k"></div></div></div>` : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>All homes summary ${esc(P.range)}</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Hanken+Grotesk:wght@400;600;700&display=swap"><style>
-  @page{size:${cols > 3 ? "landscape" : "portrait"};margin:12mm}
+  @page{size:${homes.length + (showAllCol ? 1 : 0) > 3 ? "landscape" : "portrait"};margin:12mm}
   body{font-family:'Hanken Grotesk',Arial,sans-serif;color:#2A2723;margin:0;background:#ECE3D2;font-variant-numeric:lining-nums tabular-nums}
-  .page{max-width:${cols > 3 ? 1060 : 800}px;margin:24px auto 60px;background:#fff;padding:36px 40px 40px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
+  .page{max-width:${homes.length + (showAllCol ? 1 : 0) > 3 ? 1060 : 800}px;margin:24px auto 60px;background:#fff;padding:36px 40px 40px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
   .brand{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:2px solid #234A3D}
   .brand .l{display:flex;align-items:center;gap:9px}.tile{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;background:#234A3D}
   .wm{font-family:Fraunces,Georgia,serif;font-size:19px;font-weight:600;color:#234A3D}.meta{font-size:12px;color:#5E574F;text-align:right;line-height:1.5}
   h1{font-family:Fraunces,Georgia,serif;font-size:30px;font-weight:600;color:#173026;margin:18px 0 2px}.sub{color:#5E574F;font-size:13.5px;margin-bottom:16px}
   table{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
-  th{text-align:right;vertical-align:bottom;padding:0 8px 8px;border-bottom:1.5px solid #8C8378}th:first-child{width:${cols > 3 ? 150 : 170}px}
-  .hn{font-family:Fraunces,Georgia,serif;font-size:14.5px;font-weight:600;color:#173026}.ha{font-size:11px;color:#5E574F;font-weight:400;margin-top:2px}
-  td{padding:6px 8px;border-bottom:1px solid #E6DECF;vertical-align:top}.r{text-align:right}.lb{color:#4A4440}
+  table + table{break-before:page;margin-top:28px}
+  th{text-align:right;vertical-align:bottom;padding:0 8px 8px;border-bottom:1.5px solid #8C8378}th:first-child{width:160px}
+  .hn{font-family:Fraunces,Georgia,serif;font-size:14.5px;font-weight:600;color:#173026;overflow-wrap:anywhere}.ha{font-size:11px;color:#5E574F;font-weight:400;margin-top:2px;overflow-wrap:anywhere}
+  td{padding:6px 8px;border-bottom:1px solid #E6DECF;vertical-align:top;overflow-wrap:anywhere}.r{text-align:right}.lb{color:#4A4440}
   tr.txt td.r{font-size:11.5px;line-height:1.45}.m{color:#5E574F;white-space:nowrap}.none{color:#A8A09A}
   tr.sec td{padding:16px 8px 6px;font-weight:700;font-size:11.5px;color:#234A3D;border-bottom:1.5px solid #234A3D;letter-spacing:.02em}
+  tr.sec{break-after:avoid}
   tr.tot td{font-size:14px}.all{background:#F6F1E7}.warn{color:#A34E31}
+  .ov{border:1px solid #CFC5B4;border-radius:10px;padding:12px 14px;margin-bottom:22px}.ovh{font-family:Fraunces,Georgia,serif;font-size:16px;font-weight:600;color:#173026;margin-bottom:8px}
+  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-top:6px}.kv{font-family:Fraunces,Georgia,serif;font-size:19px;font-weight:600}.kl{font-size:11px;color:#5E574F;margin-top:1px}
   .note{font-size:11.5px;color:#5E574F;margin-top:14px;line-height:1.5}
   .print-btn{position:fixed;top:14px;right:14px;background:#234A3D;color:#F4EDDF;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;font-family:inherit}
-  @media print{.print-btn{display:none}body{background:#fff}.page{margin:0;box-shadow:none;max-width:100%;padding:0}tr{break-inside:avoid}}
+  @media print{.print-btn{display:none}body{background:#fff}.page{margin:0;box-shadow:none;max-width:100%;padding:0}tr{break-inside:avoid}thead{display:table-header-group}
+    .brand{padding-bottom:8px}h1{font-size:22px;margin:10px 0 0}.sub{font-size:11.5px;margin-bottom:8px}
+    table{font-size:10.5px}td{padding:3px 6px}th{padding:0 6px 5px}tr.sec td{padding:8px 6px 3px;font-size:10px}tr.tot td{font-size:12px}
+    tr.txt td.r{font-size:10px;line-height:1.35}.hn{font-size:12.5px}.ha{font-size:9.5px}.note{font-size:9.5px;margin-top:8px}
+    .ov{padding:8px 10px;margin-bottom:12px}.kv{font-size:15px}.kl{font-size:9.5px}}
   </style></head><body><button class="print-btn" onclick="window.print()">Save as PDF</button><div class="page">
   <div class="brand"><div class="l"><span class="tile">${swMarkSvg(19, "#F4EDDF", "#D2876A")}</span><span class="wm">Steadwell</span></div><div class="meta">${preparedFor ? `Prepared for ${esc(preparedFor)}<br>` : ""}As of ${esc(created)}</div></div>
-  <h1>All homes summary</h1><div class="sub">Spending for January 1 to ${String(year) === today.slice(0, 4) ? esc(created) : "December 31, " + esc(year)} · tasks as of ${esc(created)}</div>
-  <table><thead>${head}</thead><tbody>${rows}</tbody></table>
-  <div class="note">Fixed costs are the set payments added from each home's Fixed costs list. Maintenance is the cost of completed tasks and service visits; repairs and other is everything else logged in Money that is not tied to a project. A repeating schedule counts once.</div>
+  <h1>All homes summary</h1><div class="sub">${esc(P.label)} · overdue and upcoming tasks as of ${esc(created)}</div>
+  ${overview}${groups.map(table).join("")}
+  <div class="note">Fixed costs are the set payments added from each home's Fixed costs list. Maintenance is the cost of completed tasks and service visits; repairs and other is everything else logged in Money that is not tied to a project. A repeating schedule counts once. Longer lists show the first three.</div>
   </div></body></html>`;
 }
 
 function AllHomesSummary({ homes = [], activeId, onOpenHome, onClose, toast }) {
   const thisYear = new Date().getFullYear();
-  const [year, setYear] = useState(thisYear);
+  const today = localISO();
+  // Period and the homes to include are remembered on this device for next time.
+  const saved = (() => { try { return JSON.parse(localStorage.getItem("sw_allhomes_v1") || "{}") || {}; } catch { return {}; } })();
+  const [kind, setKind] = useState(AH_PERIODS.some(x => x.key === saved.kind) ? saved.kind : "ytd");
+  const [pickMonth, setPickMonth] = useState(saved.month || today.slice(0, 7));
+  const [pickYear, setPickYear] = useState(saved.year || thisYear);
+  const [cFrom, setCFrom] = useState(saved.from || `${thisYear}-01-01`);
+  const [cTo, setCTo] = useState(saved.to || today);
+  const [hidden, setHidden] = useState(() => new Set((saved.hidden || []).filter(id => homes.some(h => h.id === id))));
+  useEffect(() => { try { localStorage.setItem("sw_allhomes_v1", JSON.stringify({ kind, month: pickMonth, year: pickYear, from: cFrom, to: cTo, hidden: [...hidden] })); } catch { /* storage unavailable */ } }, [kind, pickMonth, pickYear, cFrom, cTo, hidden]);
+  const period = ahPeriod(kind, { month: pickMonth, year: pickYear, from: cFrom, to: cTo }, today);
+  const shown = homes.filter(h => !hidden.has(h.id));
+  const toggleHome = id => setHidden(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else if (homes.length - n.size > 1) n.add(id); return n; });
   const [data, setData] = useState(null);      // { [homeId]: loaded rows }
   const [failed, setFailed] = useState([]);
   const [reload, setReload] = useState(0);
-  const today = localISO();
   useEffect(() => {
     let alive = true;
     setData(null); setFailed([]);
@@ -21855,18 +21934,18 @@ function AllHomesSummary({ homes = [], activeId, onOpenHome, onClose, toast }) {
     });
     return () => { alive = false; };
   }, [reload, homes.map(h => h.id).join(",")]);
-  const sums = data ? homes.map(h => buildHomeSummary({ home: h, year, today, ...data[h.id] })) : [];
+  const sums = data ? shown.map(h => buildHomeSummary({ home: h, from: period.from, to: period.to, today, ...data[h.id] })) : [];
   const all = data ? combineHomeSummaries(sums) : null;
   const years = data ? [...new Set([thisYear, ...homes.flatMap(h => [...(data[h.id].expenses || []), ...(data[h.id].bills || []).map(b => ({ date: b.bill_date }))]
-    .map(e => Number(String(e.date || "").slice(0, 4))).filter(n => n >= 2000 && n <= thisYear + 1))])].sort((a, b) => b - a) : [thisYear];
+    .map(e => Number(String(e.date || "").slice(0, 4))).filter(n => n >= 2000 && n <= thisYear + 1)), thisYear + 1])].sort((a, b) => b - a) : [thisYear + 1, thisYear];
   const w$ = v => "$" + Math.round(Number(v || 0)).toLocaleString("en-US");
   const openPrint = () => {
     let w = null;
     try { w = window.open("", "_blank"); } catch { w = null; }
     if (!w) { toast?.("Allow pop-ups to open the printable version", "error"); return; }
-    try { w.opener = null; w.document.write(allHomesHtml({ homes: sums, all, year, today })); w.document.close(); }
+    try { w.opener = null; w.document.write(allHomesHtml({ homes: sums, all, period, today })); w.document.close(); }
     catch { try { w.close(); } catch { /* already closed */ } toast?.("Couldn't open the printable version", "error"); }
-    try { window.gtag?.("event", "all_homes_print", { homes: homes.length }); } catch { /* analytics only */ }
+    try { window.gtag?.("event", "all_homes_print", { homes: sums.length, period: kind }); } catch { /* analytics only */ }
   };
   const stat = (n, label, warn) => (
     <div style={{ flex: "1 1 0", minWidth: 0 }}>
@@ -21884,23 +21963,45 @@ function AllHomesSummary({ homes = [], activeId, onOpenHome, onClose, toast }) {
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
         </div>
         <div className="modal-body" style={{ background: "var(--cream)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: ".6rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-            <label style={{ fontSize: ".82rem", color: "#4A4440", display: "flex", alignItems: "center", gap: ".4rem", margin: 0, textTransform: "none", letterSpacing: 0, fontWeight: 600 }}>Spending for
-              <select value={year} onChange={e => setYear(Number(e.target.value))} aria-label="Year" style={{ width: "auto", padding: ".3rem 1.8rem .3rem .6rem" }}>{years.map(y => <option key={y} value={y}>{y}</option>)}</select>
-            </label>
-            <span style={{ fontSize: ".75rem", color: "#8A8178" }}>Tasks are as of today.</span>
+          <div style={{ display: "flex", alignItems: "center", gap: ".6rem", flexWrap: "wrap", marginBottom: ".6rem" }}>
+            <select value={kind} onChange={e => setKind(e.target.value)} aria-label="Period" data-testid="ah-period" style={{ width: "auto", padding: ".35rem 1.8rem .35rem .6rem", fontWeight: 600 }}>
+              {AH_PERIODS.map(x => <option key={x.key} value={x.key}>{x.label}</option>)}
+            </select>
+            {kind === "month" && <input type="month" value={pickMonth} max={today.slice(0, 7)} onChange={e => e.target.value && setPickMonth(e.target.value)} aria-label="Month" data-testid="ah-month" style={{ width: "auto", padding: ".3rem .5rem" }} />}
+            {kind === "year" && <select value={pickYear} onChange={e => setPickYear(Number(e.target.value))} aria-label="Year" data-testid="ah-year" style={{ width: "auto", padding: ".35rem 1.8rem .35rem .6rem" }}>{years.map(y => <option key={y} value={y}>{y}</option>)}</select>}
+            {kind === "custom" && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: ".35rem", flexWrap: "wrap" }}>
+                <input type="date" value={cFrom} onChange={e => e.target.value && setCFrom(e.target.value)} aria-label="From" data-testid="ah-from" style={{ width: "auto", padding: ".3rem .5rem" }} />
+                <span style={{ fontSize: ".8rem", color: "#6E665D" }}>to</span>
+                <input type="date" value={cTo} onChange={e => e.target.value && setCTo(e.target.value)} aria-label="To" data-testid="ah-to" style={{ width: "auto", padding: ".3rem .5rem" }} />
+              </span>
+            )}
             <span style={{ flex: 1 }} />
             <button className="btn btn-primary btn-sm" data-testid="all-homes-print" disabled={!data} onClick={openPrint}>Download PDF</button>
           </div>
+          <div data-testid="ah-range" style={{ fontSize: ".78rem", color: "#6E665D", marginBottom: ".75rem" }}>
+            Spending and completed tasks: <b style={{ color: "var(--dark)" }}>{period.range}</b>. Overdue and upcoming tasks are as of today.
+          </div>
+          {homes.length > 2 && (
+            <div role="group" aria-label="Homes to include" style={{ display: "flex", gap: ".4rem", flexWrap: "wrap", marginBottom: "1rem" }}>
+              {homes.map(h => { const on = !hidden.has(h.id); return (
+                <button key={h.id} type="button" aria-pressed={on} data-testid="ah-home-chip" onClick={() => toggleHome(h.id)}
+                  style={{ padding: ".3rem .75rem", borderRadius: 20, fontSize: ".78rem", fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+                    border: `1.5px solid ${on ? "var(--pine)" : "var(--stone)"}`, background: on ? "rgba(35,74,61,.08)" : "var(--white)", color: on ? "var(--pine)" : "#8A8178" }}>
+                  {on ? "✓ " : ""}{homeShortName(h)}
+                </button>
+              ); })}
+            </div>
+          )}
           {failed.length > 0 && <LoadErrorBar what={[`details for ${joinWhat(failed)}`]} onRetry={() => setReload(n => n + 1)} />}
           {!data ? (
             <div style={{ display: "flex", alignItems: "center", gap: ".6rem", padding: "2rem 0", justifyContent: "center", color: "#6E665D", fontSize: ".9rem" }}><span className="spinner" style={{ width: 18, height: 18, borderWidth: 2 }} /> Loading {homes.length} homes…</div>
           ) : (
             <>
               <div data-testid="all-homes-totals" style={{ background: "var(--pine)", color: "#F4EDDF", borderRadius: 16, padding: "1rem 1.1rem", marginBottom: "1rem" }}>
-                <div style={{ fontSize: ".78rem", opacity: .8 }}>All {homes.length} homes · {year}</div>
+                <div style={{ fontSize: ".78rem", opacity: .8 }}>{sums.length === homes.length ? `All ${homes.length} homes` : `${sums.length} of ${homes.length} homes`} · {period.range}</div>
                 <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", marginTop: ".5rem" }}>
-                  {[[w$(all.total), "spent"], [all.tasks.overdue.toLocaleString(), "overdue tasks", all.tasks.overdue > 0], [all.tasks.next30.toLocaleString(), "due in 30 days"], [all.tasks.completed.toLocaleString(), `completed in ${year}`]].map(([n, l, warn]) => (
+                  {[[w$(all.total), "spent"], [all.tasks.overdue.toLocaleString(), "overdue tasks", all.tasks.overdue > 0], [all.tasks.next30.toLocaleString(), "due in 30 days"], [all.tasks.completed.toLocaleString(), "completed in this period"]].map(([n, l, warn]) => (
                     <div key={l} style={{ flex: "1 1 110px" }}>
                       <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.45rem", fontWeight: 600, color: warn ? "#F2B9A0" : "#F4EDDF" }}>{n}</div>
                       <div style={{ fontSize: ".75rem", opacity: .8 }}>{l}</div>
@@ -21919,7 +22020,7 @@ function AllHomesSummary({ homes = [], activeId, onOpenHome, onClose, toast }) {
                       {onOpenHome && <button type="button" onClick={() => onOpenHome(h.id)} style={{ background: "none", border: "none", color: "var(--pine)", fontWeight: 700, fontSize: ".78rem", cursor: "pointer", fontFamily: "inherit", flexShrink: 0 }}>Open</button>}
                     </div>
                     <div style={{ marginTop: ".75rem", display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
-                      <span style={{ fontSize: ".78rem", color: "#6E665D" }}>Spent in {year}</span>
+                      <span style={{ fontSize: ".78rem", color: "#6E665D" }}>Spent in this period</span>
                       <span style={{ fontFamily: "'Fraunces',serif", fontSize: "1.3rem", fontWeight: 600 }}>{w$(h.total)}</span>
                     </div>
                     {h.total > 0 && (
@@ -21936,17 +22037,18 @@ function AllHomesSummary({ homes = [], activeId, onOpenHome, onClose, toast }) {
                       ))}
                     </div>
                     <div style={{ display: "flex", gap: ".5rem", marginTop: ".9rem", paddingTop: ".75rem", borderTop: "1px solid var(--cream2)" }}>
-                      {stat(h.tasks.overdue.toLocaleString(), "overdue", h.tasks.overdue > 0)}{stat(h.tasks.next30.toLocaleString(), "next 30 days")}{stat(h.tasks.completed.toLocaleString(), `done in ${year}`)}{stat(h.tasks.repeating.toLocaleString(), "repeating")}
+                      {stat(h.tasks.overdue.toLocaleString(), "overdue", h.tasks.overdue > 0)}{stat(h.tasks.next30.toLocaleString(), "next 30 days")}{stat(h.tasks.completed.toLocaleString(), "done")}{stat(h.tasks.repeating.toLocaleString(), "repeating")}
                     </div>
                     <div style={{ marginTop: ".75rem", fontSize: ".78rem", lineHeight: 1.5 }}>
                       <div style={{ fontWeight: 700, color: "#6E665D", fontSize: ".72rem" }}>Next up</div>
                       {h.tasks.nextUp.length ? h.tasks.nextUp.map((t, i) => <div key={i} style={{ display: "flex", gap: ".5rem" }}><span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span><span style={{ color: "#8A8178", flexShrink: 0 }}>{shortD(t.date)}</span></div>)
                         : <div style={{ color: "#A8A09A" }}>Nothing scheduled</div>}
+                      {h.tasks.upcomingCount > 3 && <div style={{ color: "#8A8178" }}>+ {(h.tasks.upcomingCount - 3).toLocaleString()} more scheduled</div>}
                     </div>
                     {(h.warrantiesEnding.length > 0 || h.activeProjects.length > 0) && (
                       <div style={{ marginTop: ".6rem", fontSize: ".76rem", color: "#4A4440", lineHeight: 1.5 }}>
                         {h.warrantiesEnding.length > 0 && <div>⏳ {h.warrantiesEnding.length === 1 ? `${h.warrantiesEnding[0].item} warranty ends ${shortD(h.warrantiesEnding[0].date)}` : `${h.warrantiesEnding.length} warranties end in the next 60 days`}</div>}
-                        {h.activeProjects.length > 0 && <div>🔨 In progress: {h.activeProjects.join(", ")}</div>}
+                        {h.activeProjects.length > 0 && <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>🔨 In progress: {h.activeProjects.length > 2 ? `${h.activeProjects.slice(0, 2).join(", ")} and ${h.activeProjects.length - 2} more` : h.activeProjects.join(", ")}</div>}
                       </div>
                     )}
                   </div>
