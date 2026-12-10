@@ -11939,6 +11939,30 @@ function getRegionalMultiplier(roiData, categoryKey, address) {
   return roiData.multipliers[`${region}|${categoryKey}`] || 1.0;
 }
 
+// ─── "OTHER" PROJECTS: AI-RESEARCHED PROFILE (v497) ───────────────────────────
+// A project of type "other" can carry roi_custom: a profile from the project-roi-research function (cost range for the
+// area, return %, how it was reached, best practices, sources). It is fed to the same ROI engine as a one-scope type,
+// so the job-size, price-ceiling, DIY and before/after photo adjustments all still apply. The return % already
+// includes the regional adjustment, so the regional table is not applied on top.
+const ROI_CUSTOM_SCOPE = "custom";
+const PROJECT_ROI_SOURCE_AI = "Researched by Steadwell AI from public sources for your area. Independent estimate, not an official Cost vs. Value Report category.";
+function roiCustomOk(c) {
+  return !!c && typeof c === "object" && c.v === 1 && Number(c.roi_pct) > 0 && Array.isArray(c.contractor)
+    && Number(c.contractor[0]) > 0 && Number(c.contractor[1]) >= Number(c.contractor[0]);
+}
+function roiCatsFor(roiData, p) {
+  const cats = roiData?.categories || {};
+  if (!p || p.roi_category !== "other" || !cats.other || !roiCustomOk(p.roi_custom)) return cats;
+  const c = p.roi_custom;
+  const lo = Number(c.contractor[0]), hi = Number(c.contractor[1]);
+  const diy = Array.isArray(c.diy) && Number(c.diy[0]) > 0 && Number(c.diy[1]) >= Number(c.diy[0]) ? [Number(c.diy[0]), Number(c.diy[1])] : null;
+  return { ...cats, other: { ...cats.other, label: c.label || cats.other.label, roi: Number(c.roi_pct), avgCost: Math.round((lo + hi) / 2),
+    isCVRTracked: false, confidence: "low", custom: c,
+    scopes: [{ key: ROI_CUSTOM_SCOPE, label: c.label || "Your project", includes: c.includes || "", contractorCost: [lo, hi], diyCost: diy, roi: Number(c.roi_pct), confidence: "low" }] } };
+}
+const roiSourceText = (info) => info?.custom ? PROJECT_ROI_SOURCE_AI : info?.isCVRTracked ? PROJECT_ROI_SOURCE_CVR : PROJECT_ROI_SOURCE_EST;
+const roiRegionalFor = (roiData, p, address) => (p?.roi_category === "other" ? 1.0 : getRegionalMultiplier(roiData, p?.roi_category, address));
+
 // Hook — call from any component that needs ROI data. Shares the module-level cache,
 // so this is cheap to call from multiple components at once.
 function useProjectROIData() {
@@ -12267,15 +12291,182 @@ function ProjectStatusPicker({ value, onChange }) {
   );
 }
 
+// ─── "OTHER" PROJECT RESEARCH (v497) ──────────────────────────────────────────
+const PROJ_RESEARCH_URL = "https://hjkyameroqufaojuerns.supabase.co/functions/v1/project-roi-research";
+async function projResearchCall(body) {
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) return { status: 401, json: { ok: false, code: "unauthorized" } };
+  try {
+    const resp = await fetch(PROJ_RESEARCH_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, apikey: ANON_KEY },
+      body: JSON.stringify({ property_id: _activeHomeId, today: localISO(), ...body }),
+    });
+    let json = null;
+    try { json = await resp.json(); } catch { /* non-JSON error page */ }
+    return { status: resp.status, json: json || { ok: false, code: "bad_response" } };
+  } catch { return { status: 0, json: { ok: false, code: "network" } }; }
+}
+const fmtUsd = n => "$" + Math.round(Number(n) || 0).toLocaleString();
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+// How the return % was reached, in plain words (mirrors deriveRoi in the project-roi-research function)
+function researchHowLines(c) {
+  const h = c?.how || {};
+  const out = [`Starting point for ${String(c.class_label || "this kind of project").toLowerCase()}: ${h.class_pct}% (Steadwell's standard figure for this kind of project).`];
+  if (h.evidence) out.push(`Blended with a published figure of ${h.evidence.pct}% from ${h.evidence.source}.`);
+  else out.push("No independent published resale figure was found, so the starting point is used. Figures from companies that sell this work are not counted.");
+  if (h.regional && h.regional !== 1) out.push(`${h.regional > 1 ? "Raised" : "Lowered"} ${Math.abs(Math.round((h.regional - 1) * 100))}% for ${h.area || "your area"}${h.regional_reason ? ": " + h.regional_reason : "."}`);
+  else if (h.area) out.push(`No regional adjustment for ${h.area}.`);
+  return out;
+}
+
+function ResearchedProjectCard({ c, onRefresh, compact = false }) {
+  const [open, setOpen] = useState(!compact);
+  if (!roiCustomOk(c)) return null;
+  const bp = Array.isArray(c.best_practices) ? c.best_practices : [];
+  const src = Array.isArray(c.sources) ? c.sources : [];
+  return (
+    <div data-testid="researched-card" style={{ background: "var(--white)", border: "1.5px solid var(--stone)", borderRadius: "var(--r-sm, 12px)", padding: "1rem 1.1rem", marginBottom: compact ? 0 : "1rem" }}>
+      <div style={{ display: "flex", alignItems: "flex-start", gap: ".6rem" }}>
+        <span aria-hidden="true" style={{ fontSize: "1.1rem" }}>🔎</span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1rem", fontWeight: 600, color: "var(--dark)" }}>{c.label}</div>
+          <div style={{ fontSize: ".75rem", color: "#6E665D", marginTop: 2 }}>Researched {c.researched_at ? fmtD(c.researched_at) : ""}{c.how?.area ? ` for ${c.how.area}` : ""} · {c.class_label}</div>
+        </div>
+        {compact && <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} style={{ background: "none", border: "none", color: "var(--pine)", fontWeight: 700, fontSize: ".8rem", cursor: "pointer", fontFamily: "inherit" }}>{open ? "Hide" : "Details"}</button>}
+      </div>
+      {c.summary && <p style={{ fontSize: ".85rem", lineHeight: 1.55, color: "var(--dark)", margin: ".7rem 0 0" }}>{c.summary}</p>}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: ".5rem", marginTop: ".75rem" }}>
+        <span style={{ fontSize: ".78rem", background: "var(--cream)", borderRadius: 8, padding: ".35rem .6rem" }}><b>{fmtUsd(c.contractor[0])} – {fmtUsd(c.contractor[1])}</b> {c.cost_basis === "local" ? `in ${c.cost_area || "your area"}` : "U.S. typical"}</span>
+        <span style={{ fontSize: ".78rem", background: "rgba(35,74,61,.08)", color: "var(--pine)", borderRadius: 8, padding: ".35rem .6rem" }}><b>~{c.roi_pct}%</b> back at resale</span>
+      </div>
+      {open && (
+        <>
+          {bp.length > 0 && (
+            <div style={{ marginTop: ".9rem" }}>
+              <div style={{ fontSize: ".72rem", fontWeight: 700, color: "#6E665D", marginBottom: ".4rem" }}>Doing it well</div>
+              <ul style={{ margin: 0, paddingLeft: "1.1rem", display: "flex", flexDirection: "column", gap: ".35rem" }}>
+                {bp.map((b, i) => <li key={i} style={{ fontSize: ".82rem", lineHeight: 1.5, color: "var(--dark)" }}><b>{b.title}.</b> {b.detail}</li>)}
+              </ul>
+            </div>
+          )}
+          <div style={{ marginTop: ".9rem" }}>
+            <div style={{ fontSize: ".72rem", fontWeight: 700, color: "#6E665D", marginBottom: ".4rem" }}>How the return was set</div>
+            <ul style={{ margin: 0, paddingLeft: "1.1rem", display: "flex", flexDirection: "column", gap: ".3rem" }}>
+              {researchHowLines(c).map((t, i) => <li key={i} style={{ fontSize: ".8rem", lineHeight: 1.5, color: "#4A4440" }}>{t}</li>)}
+            </ul>
+          </div>
+          {Array.isArray(c.caveats) && c.caveats.length > 0 && (
+            <div style={{ marginTop: ".75rem", fontSize: ".78rem", color: "#6E665D", lineHeight: 1.5 }}>{c.caveats.join(" ")}</div>
+          )}
+          {src.length > 0 && (
+            <div style={{ marginTop: ".75rem", fontSize: ".75rem", lineHeight: 1.6 }}>
+              <span style={{ color: "#6E665D" }}>Sources: </span>
+              {src.map((x, i) => <span key={i}>{i ? " · " : ""}<a href={x.url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--pine)" }}>{x.title || hostOf(x.url)}</a></span>)}
+            </div>
+          )}
+          <div style={{ marginTop: ".6rem", fontSize: ".68rem", color: "#A8A09A", lineHeight: 1.5 }}>{PROJECT_ROI_SOURCE_AI} Not an appraisal.</div>
+          {onRefresh && <button type="button" onClick={onRefresh} style={{ marginTop: ".6rem", background: "none", border: "none", padding: 0, color: "var(--pine)", fontWeight: 700, fontSize: ".8rem", cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Edit or research again</button>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function OtherProjectResearch({ data, onChange, isPaid, onUpgrade, catalog }) {
+  const [phase, setPhase] = useState("idle");   // idle | working
+  const [err, setErr] = useState("");
+  const [match, setMatch] = useState(null);
+  const [usage, setUsage] = useState(null);
+  const [redo, setRedo] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    if (!isPaid) return;
+    projResearchCall({ action: "usage" }).then(r => { if (alive.current && r.json?.ok) setUsage(r.json.usage); });
+  }, [isPaid]);
+  const desc = data.description || "";
+  const has = roiCustomOk(data.roi_custom);
+
+  const run = async () => {
+    if (desc.trim().length < 15 || phase === "working") return;
+    setPhase("working"); setErr(""); setMatch(null);
+    const r = await projResearchCall({ action: "research", name: data.name || "", description: desc, budget: Number(data.budget) || null, diy: !!data.roi_diy });
+    if (!alive.current) return;
+    setPhase("idle");
+    const j = r.json || {};
+    if (j.usage) setUsage(j.usage);
+    if (j.ok && j.matched?.category) { setMatch(j.matched); return; }
+    if (j.ok && roiCustomOk(j.roi_custom)) {
+      onChange({ ...data, roi_custom: j.roi_custom, roi_scope: ROI_CUSTOM_SCOPE, roi_ai_multiplier: null, roi_ai_review_id: null });
+      setRedo(false);
+      try { window.gtag?.("event", "project_research_done", { roi: j.roi_custom.roi_pct }); } catch { /* analytics only */ }
+      return;
+    }
+    setErr(j.code === "limit_reached" ? `You've used this month's ${j.usage?.limit || ""} research runs. They reset on ${j.usage?.resets ? fmtD(j.usage.resets) : "the 1st"}.`.replace("  ", " ")
+      : j.code === "plan_required" ? "Project research is included with Plus and Pro."
+      : j.code === "network" || r.status === 0 ? "Couldn't reach Steadwell. Check your connection and try again."
+      : j.error || "Something went wrong. Please try again.");
+  };
+
+  const box = { background: "var(--cream)", border: "1.5px solid var(--stone)", borderRadius: 14, padding: "1rem 1.1rem" };
+  if (match) {
+    const cat = catalog?.[match.category];
+    return (
+      <div style={box} data-testid="research-match">
+        <div style={{ fontSize: ".9rem", fontWeight: 700, color: "var(--dark)" }}>This looks like {cat ? `a ${cat.label}` : "a project type Steadwell already has"}.</div>
+        <div style={{ fontSize: ".8rem", color: "#6E665D", lineHeight: 1.5, marginTop: ".3rem" }}>That type has published cost and resale figures, so it gives a better estimate. This research wasn't counted.</div>
+        <div style={{ display: "flex", gap: ".5rem", marginTop: ".75rem", flexWrap: "wrap" }}>
+          {cat && <button type="button" className="btn btn-primary btn-sm" onClick={() => { onChange({ ...data, roi_category: match.category, roi_scope: cat.scopes?.some(s => s.key === match.scope) ? match.scope : "", roi_ai_multiplier: null, roi_ai_review_id: null }); setMatch(null); }}>Use {cat.label}</button>}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMatch(null)}>Keep as Other</button>
+        </div>
+      </div>
+    );
+  }
+  if (has && !redo) {
+    return (
+      <div>
+        <ResearchedProjectCard c={data.roi_custom} compact />
+        <button type="button" onClick={() => setRedo(true)} style={{ marginTop: ".5rem", background: "none", border: "none", padding: 0, color: "var(--pine)", fontWeight: 700, fontSize: ".8rem", cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Research again</button>
+      </div>
+    );
+  }
+  return (
+    <div style={box} data-testid="research-panel">
+      <div style={{ fontSize: ".9rem", fontWeight: 700, color: "var(--dark)" }}>Let Steadwell research this project</div>
+      <div style={{ fontSize: ".8rem", color: "#6E665D", lineHeight: 1.5, marginTop: ".3rem" }}>Describe the work. AI looks up what it costs in your area, how to do it well, and what similar work adds at resale, then works out the return the same way as the other project types.</div>
+      <textarea value={desc} onChange={e => onChange({ ...data, description: e.target.value })} rows={3} maxLength={600} aria-label="Describe the project"
+        placeholder="e.g. Encapsulate a 1,400 sq ft crawl space: liner on floor and walls, seal the vents, add a dehumidifier"
+        style={{ width: "100%", marginTop: ".7rem", fontFamily: "inherit" }} />
+      {err && <div role="alert" style={{ marginTop: ".5rem", fontSize: ".8rem", color: "#9A3B22", lineHeight: 1.45 }}>{err}</div>}
+      {isPaid ? (
+        <div style={{ display: "flex", alignItems: "center", gap: ".75rem", marginTop: ".7rem", flexWrap: "wrap" }}>
+          <button type="button" className="btn btn-primary btn-sm" data-testid="research-run" disabled={phase === "working" || desc.trim().length < 15 || usage?.remaining === 0} onClick={run}>
+            {phase === "working" ? "Researching… up to a minute" : "Research this project"}
+          </button>
+          {redo && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRedo(false)}>Keep current research</button>}
+          {usage && usage.limit > 0 && <span style={{ fontSize: ".75rem", color: "#6E665D" }}>{usage.remaining} of {usage.limit} left this month</span>}
+        </div>
+      ) : (
+        <button type="button" onClick={onUpgrade} style={{ marginTop: ".7rem", background: "none", border: "none", padding: 0, color: "var(--rust)", fontWeight: 700, fontSize: ".85rem", cursor: "pointer", fontFamily: "inherit" }}>Project research is on Plus and Pro. Upgrade →</button>
+      )}
+      {desc.trim().length > 0 && desc.trim().length < 15 && <div style={{ fontSize: ".72rem", color: "#8A8178", marginTop: ".35rem" }}>Add a little more detail.</div>}
+    </div>
+  );
+}
+
 function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planData, onUpgrade, propertyAddress }) {
   const f = (k,v) => onChange({...data,[k]:v});
   const status = data.status || "Planning";
   const { roiData, loading: roiLoading } = useProjectROIData();
-  const roiInfo = data.roi_category && roiData ? roiData.categories[data.roi_category] : null;
+  const roiCats = roiCatsFor(roiData, data);
+  const roiInfo = data.roi_category && roiData ? roiCats[data.roi_category] : null;
   const isPaid = planData?.plan === "plus" || planData?.plan === "pro";
   const activeScope = roiInfo?.scopes?.find(s => s.key === data.roi_scope) || null;
   const hasRoiBasis = !!roiInfo && (!!activeScope || !roiInfo.scopes);   // scope chosen, or a type that has no scopes
-  const regionalMult = roiData ? getRegionalMultiplier(roiData, data.roi_category, propertyAddress) : 1.0;
+  const regionalMult = roiData ? roiRegionalFor(roiData, data, propertyAddress) : 1.0;
 
 
   const fmt = n => "$"+Number(n).toLocaleString();
@@ -12285,14 +12476,20 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
       <div className="field s2"><label>Project Name *</label><input value={data.name||""} onChange={e=>f("name",e.target.value)} placeholder="e.g. Kitchen Remodel" /></div>
       <div className="field s2">
         <label>Project Type <span style={{fontWeight:400,color:"#A8A09A"}}>(for cost estimate)</span></label>
-        <select value={data.roi_category||""} onChange={e=>onChange({...data, roi_category:e.target.value, roi_scope:"", roi_ai_multiplier:null, roi_ai_review_id:null})} disabled={roiLoading}>
+        <select value={data.roi_category||""} onChange={e=>onChange({...data, roi_category:e.target.value, roi_scope:(e.target.value==="other" && roiCustomOk(data.roi_custom)) ? ROI_CUSTOM_SCOPE : "", roi_ai_multiplier:null, roi_ai_review_id:null})} disabled={roiLoading}>
           <option value="">{roiLoading ? "Loading project types…" : "Select project type…"}</option>
-          {roiData && Object.entries(roiData.categories).map(([key,d])=><option key={key} value={key}>{d.icon} {d.label}</option>)}
+          {roiData && Object.entries(roiData.categories).map(([key,d])=><option key={key} value={key}>{d.icon} {key === "other" ? "Other (Steadwell researches it)" : d.label}</option>)}
         </select>
       </div>
 
+      {data.roi_category === "other" && (
+        <div className="field s2">
+          <OtherProjectResearch data={data} onChange={onChange} isPaid={isPaid} onUpgrade={onUpgrade} catalog={roiData?.categories}/>
+        </div>
+      )}
+
       {/* Scope selector — free for all plans */}
-      {roiInfo?.scopes && (
+      {roiInfo?.scopes && !roiInfo.custom && (
         <div className="field s2">
           <label>Project scope</label>
           <div style={{display:"flex",flexDirection:"column",gap:".5rem"}}>
@@ -12335,15 +12532,15 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
               <span style={{fontSize:".9rem"}}>📈</span>
               <div>
                 <span style={{fontSize:".78rem",fontWeight:700,color:"var(--pine)"}}>~{Math.round(activeScope.roi*regionalMult)}% ROI </span>
-                <span style={{fontSize:".75rem",color:"#8A8178"}}>{regionalMult!==1?"regional estimate":"national average"} · adds ~{fmt(Math.round((activeScope.contractorCost[0]+activeScope.contractorCost[1])/2 * (activeScope.roi*regionalMult)/100))} in resale value</span>
+                <span style={{fontSize:".75rem",color:"#8A8178"}}>{roiInfo?.custom ? `researched for ${roiInfo.custom.how?.area || "your area"}` : regionalMult!==1?"regional estimate":"national average"} · adds ~{fmt(Math.round((activeScope.contractorCost[0]+activeScope.contractorCost[1])/2 * (activeScope.roi*regionalMult)/100))} in resale value</span>
               </div>
             </div>
-            {(activeScope.confidence && activeScope.confidence!=="high") && (
+            {(activeScope.confidence && activeScope.confidence!=="high" && !roiInfo?.custom) && (
               <div style={{marginTop:".5rem",fontSize:".68rem",color:"#B8861E",display:"flex",alignItems:"center",gap:5}}>
                 <span>⚠</span> {activeScope.confidence==="low" ? "Independent estimate, not from an official industry report" : "Directional estimate — figure is trend-adjusted, not a pinpoint source"}
               </div>
             )}
-            <div style={{fontSize:".68rem",color:"#A8A09A",marginTop:".6rem",lineHeight:1.5}}>{roiInfo?.isCVRTracked ? PROJECT_ROI_SOURCE_CVR : PROJECT_ROI_SOURCE_EST}</div>
+            <div style={{fontSize:".68rem",color:"#A8A09A",marginTop:".6rem",lineHeight:1.5}}>{roiSourceText(roiInfo)}</div>
           </div>
         </div>
       )}
@@ -12387,7 +12584,7 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
       )}
       {hasRoiBasis && isPaid && (() => {
         const useBudget = Number(data.budget) > 0 ? Number(data.budget) : null;
-        const calc = computeProjectROI(roiData.categories, data.roi_category, useBudget, !!data.roi_diy, data.roi_scope, regionalMult, { homeValue, aiMultiplier: data.roi_ai_multiplier });
+        const calc = computeProjectROI(roiCats, data.roi_category, useBudget, !!data.roi_diy, data.roi_scope, regionalMult, { homeValue, aiMultiplier: data.roi_ai_multiplier });
         if (!calc) return null;
         const pctOfHome = homeValue > 0 ? ((calc.spend / homeValue) * 100).toFixed(1) : null;
         return (
@@ -12417,7 +12614,7 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
                 {calc.isDIY && ` Value is based on typical contractor prices for this work.`}
                 {pctOfHome && ` About ${pctOfHome}% of your home's value.`}
                 {calc.regionalMultiplier!==1 && ` Adjusted for your region.`}
-                {" "}{calc.isCVRTracked ? PROJECT_ROI_SOURCE_CVR : PROJECT_ROI_SOURCE_EST} Estimate only — not an appraisal.
+                {" "}{roiSourceText(roiInfo)} Estimate only — not an appraisal.
               </div>
               <RoiNotes calc={calc} homeValue={homeValue} onSwitchScope={k=>f("roi_scope",k)}/>
               {calc.lowConfidence && (
@@ -12434,7 +12631,7 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
       <div className="field"><label>Start Date</label><input type="date" value={data.start_date||""} onChange={e=>f("start_date",e.target.value)} /></div>
       <div className="field"><label>End Date</label><input type="date" min={data.start_date||undefined} value={data.end_date||""} onChange={e=>f("end_date",e.target.value)} /></div>
       <div className="field s2"><label>Budget ($)</label><input type="number" value={data.budget||""} onChange={e=>f("budget",e.target.value)} placeholder="0" /></div>
-      <div className="field s2"><label>Description</label><textarea value={data.description||""} onChange={e=>f("description",e.target.value)} placeholder="What work is being done…" /></div>
+      {data.roi_category !== "other" && <div className="field s2"><label>Description</label><textarea value={data.description||""} onChange={e=>f("description",e.target.value)} placeholder="What work is being done…" /></div>}
       <div className="field s2"><label>Contractor</label>
         <ContractorPicker value={data.contractor_name||""} onChange={v=>f("contractor_name",v)} contractors={contractors} placeholder="General contractor or company"/>
       </div>
@@ -21303,8 +21500,8 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
 
   // the numbers, with and without the AI adjustment
   const cat = p.roi_category;
-  const regional = getRegionalMultiplier(roiData, cat, propertyAddress);
-  const mk = (aiM) => computeProjectROI(roiData.categories, cat, spent > 0 ? spent : null, !!p.roi_diy, p.roi_scope, regional, { homeValue, aiMultiplier: aiM });
+  const regional = roiRegionalFor(roiData, p, propertyAddress);
+  const mk = (aiM) => computeProjectROI(roiCatsFor(roiData, p), cat, spent > 0 ? spent : null, !!p.roi_diy, p.roi_scope, regional, { homeValue, aiMultiplier: aiM });
   const baseCalc = mk(null);
   const viewRow = latest && latest.ai_output ? latest : null;
   const adjCalc = viewRow && viewRow.multiplier != null ? mk(viewRow.multiplier) : null;
@@ -22271,7 +22468,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   };
 
   // ── Project CRUD
-  const PROJECT_FIELDS = ["name","status","budget","start_date","end_date","description","contractor_name","notes","photo_url","photo_before","photo_progress","photo_after","photos","roi_category","roi_scope","roi_diy","roi_ai_multiplier","roi_ai_review_id"];
+  const PROJECT_FIELDS = ["name","status","budget","start_date","end_date","description","contractor_name","notes","photo_url","photo_before","photo_progress","photo_after","photos","roi_category","roi_scope","roi_diy","roi_ai_multiplier","roi_ai_review_id","roi_custom"];
   const pickProject = (d) => Object.fromEntries(PROJECT_FIELDS.filter(f => f in d && d[f] !== undefined).map(f => [f, d[f] ?? null]));
 
   const openNewProject = () => { setProjectEditData({status:"Planning",start_date:localISO()}); setProjectEditId(null); setProjectModal(true); };
@@ -22981,10 +23178,11 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                     )}
 
                     {/* ROI result — uses real spend, shown whenever a project type is set, Plus/Pro only */}
-                    {p.roi_category && roiData?.categories[p.roi_category]?.roi !== null && spent > 0 && (() => {
+                    {p.roi_category && roiData && roiCatsFor(roiData, p)[p.roi_category] && roiCatsFor(roiData, p)[p.roi_category].roi != null && spent > 0 && (() => {
                       const isPaidView = planData?.plan === "plus" || planData?.plan === "pro";
-                      const roiInfo = roiData.categories[p.roi_category];
-                      const regionalMult = getRegionalMultiplier(roiData, p.roi_category, propertyAddress);
+                      const pCats = roiCatsFor(roiData, p);
+                      const roiInfo = pCats[p.roi_category];
+                      const regionalMult = roiRegionalFor(roiData, p, propertyAddress);
 
                       if (!isPaidView) {
                         return (
@@ -22999,7 +23197,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                         );
                       }
 
-                      const calc = computeProjectROI(roiData.categories, p.roi_category, spent, !!p.roi_diy, p.roi_scope, regionalMult, { homeValue, aiMultiplier: p.roi_ai_multiplier });
+                      const calc = computeProjectROI(pCats, p.roi_category, spent, !!p.roi_diy, p.roi_scope, regionalMult, { homeValue, aiMultiplier: p.roi_ai_multiplier });
                       if (!calc) return null;
                       const pctOfHome = homeValue > 0 ? ((calc.spend / homeValue) * 100).toFixed(1) : null;
                       const isComplete = p.status === "Completed";
@@ -23032,7 +23230,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                             {calc.isDIY && ` Value is based on typical contractor prices for this work, so the return on what you paid is higher.`}
                             {pctOfHome && ` About ${pctOfHome}% of your home's estimated value.`}
                             {calc.regionalMultiplier!==1 && ` Adjusted for your region.`}
-                            {" "}{calc.isCVRTracked ? PROJECT_ROI_SOURCE_CVR : PROJECT_ROI_SOURCE_EST} Estimate only — not an appraisal.
+                            {" "}{roiSourceText(roiInfo)} Estimate only — not an appraisal.
                           </div>
                           <RoiNotes calc={calc} homeValue={homeValue}/>
                           {calc.lowConfidence && (
@@ -23045,7 +23243,11 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                     })()}
 
                     {/* AI before/after review — completed projects with a type, both photos, and a paid plan */}
-                    {(planData?.plan === "plus" || planData?.plan === "pro") && p.roi_category && roiData?.categories[p.roi_category]?.roi != null && spent > 0 && p.status !== "Planning" && (
+                    {(planData?.plan === "plus" || planData?.plan === "pro") && roiCustomOk(p.roi_custom) && p.roi_category === "other" && (
+                      <ResearchedProjectCard c={p.roi_custom} onRefresh={()=>openEditProject(p)}/>
+                    )}
+
+                    {(planData?.plan === "plus" || planData?.plan === "pro") && p.roi_category && roiData && roiCatsFor(roiData, p)[p.roi_category]?.roi != null && spent > 0 && p.status !== "Planning" && (
                       projectPhotosOf(projectPhotoList(p), "before").length > 0 && projectPhotosOf(projectPhotoList(p), "after").length > 0 ? (
                         <ProjectAIReview key={p.id} project={p} roiData={roiData} homeValue={homeValue} propertyAddress={propertyAddress} spent={spent} userId={userId} toast={toast}
                           onApplied={(id, patch)=>setProjects(projects.map(x=>x.id===id?{...x,...patch}:x))}/>
@@ -24951,8 +25153,8 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
   const projectRows_ = (roiData ? projects : []).filter(p => p.roi_category && roiData.categories?.[p.roi_category]).map(p => {
     const projExpenses = expenses.filter(e => e.project_id === p.id);
     const spentAmt = projExpenses.reduce((s,e) => s + Number(e.amount||0), 0);
-    const mult = multCache[p.roi_category] ?? (multCache[p.roi_category] = getRegionalMultiplier(roiData, p.roi_category, profile?.address));
-    const calc = computeProjectROI(roiData.categories, p.roi_category, spentAmt > 0 ? spentAmt : null, !!p.roi_diy, p.roi_scope, mult, { homeValue: Number(profile?.zestimate) || 0, aiMultiplier: p.roi_ai_multiplier });
+    const mult = p.roi_category === "other" ? 1.0 : (multCache[p.roi_category] ?? (multCache[p.roi_category] = getRegionalMultiplier(roiData, p.roi_category, profile?.address)));
+    const calc = computeProjectROI(roiCatsFor(roiData, p), p.roi_category, spentAmt > 0 ? spentAmt : null, !!p.roi_diy, p.roi_scope, mult, { homeValue: Number(profile?.zestimate) || 0, aiMultiplier: p.roi_ai_multiplier });
     return calc ? { p, calc } : null;
   }).filter(Boolean);
 
@@ -25018,7 +25220,7 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
   const statusBg = { "Completed":"#EAF3DE", "In Progress":"#FAEEDA", "Planning":"#E9F0FA" };
   const statusFg = { "Completed":"#3B6D11", "In Progress":"#854F0B", "Planning":"#2E5A9C" };
   const projectRows = projectRows_.map(({p, calc}) => {
-    const catLabel = roiData.categories[p.roi_category]?.label || p.roi_category;
+    const catLabel = roiCatsFor(roiData, p)[p.roi_category]?.label || p.roi_category;
     const scopeLabel = calc.scope?.label || "";
     const status = p.status || "Planning";
     const netLabel = calc.netCost < 0 ? `+$${Math.abs(calc.netCost).toLocaleString()} gain` : `$${calc.netCost.toLocaleString()}`;
@@ -26284,14 +26486,15 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   const setupDone = profile?.home_setup_complete ||
     (() => { try { return !!localStorage.getItem(`sw_setup_${userId}`); } catch { return false; } })();
 
-  // Photo vertical position (0=top, 100=bottom) — saved to localStorage per user
+  // Photo vertical position (0=top, 100=bottom), saved on this device for each home (v498: was one setting for every home)
+  const ppKey = `sw_pp_${userId}_${profile?.id || "home"}`;
   const [photoPos, setPhotoPos] = useState(() => {
-    try { return parseInt(localStorage.getItem(`sw_pp_${userId}`) || "40"); } catch { return 40; }
+    try { return parseInt(localStorage.getItem(ppKey) || localStorage.getItem(`sw_pp_${userId}`) || "40"); } catch { return 40; }
   });
   const [showPosSlider, setShowPosSlider] = useState(false);
   const handlePhotoPos = (val) => {
     setPhotoPos(val);
-    try { localStorage.setItem(`sw_pp_${userId}`, String(val)); } catch {}
+    try { localStorage.setItem(ppKey, String(val)); } catch {}
   };
 
   const openEdit    = () => { setEditData({...profile}); setInsData({...profile}); setEditTab("property"); setEditModal(true); };
@@ -26300,6 +26503,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
 
   const save = async () => {
     const payload = {...editData};
+    Object.keys(payload).forEach(k => { if (k.startsWith("_")) delete payload[k]; });   // app-only flags (_shared, _role) are not columns
     if (typeof payload.tax_history === "object") payload.tax_history = JSON.stringify(payload.tax_history);
     if (typeof payload.price_history === "object") payload.price_history = JSON.stringify(payload.price_history);
     if (typeof payload.schools === "object") payload.schools = JSON.stringify(payload.schools);
@@ -26323,7 +26527,10 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
       try { localStorage.setItem(`sw_sale_manual_${profile.id}`, "1"); } catch {}
     }
     if(profile?.id) {
-      const {error} = await supabase.from("profiles").update(payload).eq("id",profile.id).eq("user_id",userId);
+      // The home's own owner id (a shared home belongs to someone else); the database decides who may change it.
+      // An update that changes no row is a failure, not a save.
+      const { data: savedRows, error } = await supabase.from("profiles").update(payload).eq("id",profile.id).eq("user_id",profile.user_id || userId).select("id");
+      if (!error && Array.isArray(savedRows) && !savedRows.length) { toast("This home's details couldn't be changed from your account. Ask the home's owner to make the change.","error"); return; }
       if(!error) { setProfile({...editData,...Object.fromEntries(LOOKED_UP_FIELDS.map(k=>[k,payload[k]])),last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓"); }
       else toast("Error saving","error");
     } else {
@@ -26530,8 +26737,8 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
     return projects.reduce((sum, p) => {
       if (!p.roi_category || !roiData.categories[p.roi_category]) return sum;
       const spent = expenses.filter(e => e.project_id === p.id).reduce((s,e) => s+Number(e.amount||0), 0);
-      const mult = getRegionalMultiplier(roiData, p.roi_category, profile?.address);
-      const calc = computeProjectROI(roiData.categories, p.roi_category, spent > 0 ? spent : null, !!p.roi_diy, p.roi_scope, mult, { homeValue: Number(profile?.zestimate) || 0, aiMultiplier: p.roi_ai_multiplier });
+      const mult = roiRegionalFor(roiData, p, profile?.address);
+      const calc = computeProjectROI(roiCatsFor(roiData, p), p.roi_category, spent > 0 ? spent : null, !!p.roi_diy, p.roi_scope, mult, { homeValue: Number(profile?.zestimate) || 0, aiMultiplier: p.roi_ai_multiplier });
       return sum + (calc?.valueAdded || 0);
     }, 0);
   }, [roiData, projects, expenses, profile?.address, profile?.zestimate]);
@@ -30286,6 +30493,21 @@ export default function App() {
   const [expenses, setExpenses] = useState([]);
   const [profile, setProfile] = useState(null);
   const [allProfiles, setAllProfiles] = useState([]);
+  // v498: every change to the open home (name, photo, details, setup) is copied into the list of homes.
+  // Switching homes reads from that list, so without this an edit showed until you switched away and back,
+  // then the old name and photo came back until a full reload.
+  useEffect(() => {
+    if (!profile?.id) return;
+    setAllProfiles(list => {
+      const i = list.findIndex(p => p.id === profile.id);
+      if (i < 0) return list;
+      const cur = list[i];
+      if (Object.keys(profile).every(k => cur[k] === profile[k])) return list;
+      const next = [...list];
+      next[i] = { ...cur, ...profile };
+      return next;
+    });
+  }, [profile]);
   const [pendingInviteCount, setPendingInviteCount] = useState(0);
   const [skipInviteWait, setSkipInviteWait] = useState(false);   // 'Set up my own home instead' on the invitation-waiting screen
   const [inviteNameSaved, setInviteNameSaved] = useState(false);
