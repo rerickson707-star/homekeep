@@ -4823,7 +4823,7 @@ function SeriesDeleteDialog({ task, onOnly, onLater, onCancel }) {
         <div className="confirm-body">
           <div className="ci">🔁</div>
           <strong>Delete a repeating task</strong>
-          <p>"{task.title}" repeats on a schedule. Delete only this date, or this date and every later one? Dates you already completed are kept.</p>
+          <p>"{task.title}" repeats on a schedule. Delete only this date, or this date and every later one? Dates you already completed are kept. {HOLD_NOTE}</p>
         </div>
         <div className="modal-footer" style={{flexWrap:"wrap",gap:".5rem"}}>
           <button className="btn btn-ghost" onClick={onCancel}>Cancel</button>
@@ -4834,6 +4834,8 @@ function SeriesDeleteDialog({ task, onOnly, onLater, onCancel }) {
     </div>
   );
 }
+// Shown in every delete confirmation: deletes are held for 30 days (see Recently deleted in Account > Data & privacy).
+const HOLD_NOTE = "Deleted items are kept for 30 days. You can restore them from Account > Data & privacy.";
 function Confirm({ message, onConfirm, onCancel }) {
   useBodyScrollLock();
   return (
@@ -8434,7 +8436,7 @@ function TaskFilesEditor({ data, onChange, userId, planData, noun = "task", pref
         if (!isPdf && !isImage) throw new Error("Please choose a photo or a PDF.");
         if (file.size > maxMB * 1024 * 1024) throw new Error(`A file is over ${maxMB}MB on your plan.`);
         const blob = isImage ? await compressPhoto(file) : file;
-        if (!(await storageHasRoom(blob.size))) throw new Error("Your storage is full. Delete files you no longer need or upgrade for more space.");
+        if (!(await storageHasRoom(blob.size))) throw new Error("Your storage is full. Remove files you no longer need or upgrade for more space. Deleted items free their space after 30 days.");
         const path = `${userId}/${prefix}-${dataRef.current.id || "new"}-${Date.now()}-${i}.${isPdf ? "pdf" : "jpg"}`;
         const { error: upErr } = await supabase.storage.from("expense-files").upload(path, blob, { contentType: isPdf ? "application/pdf" : "image/jpeg" });
         if (upErr) throw new Error("Upload failed. Check your connection and try again.");
@@ -10940,7 +10942,7 @@ function LocationsCard({ propertyId, userId, assets = [], toast, onViewAssets })
       )}
       {confirmDel && (
         <Confirm
-          message={"Delete " + confirmDel.name + "? Anything inside it moves up one level, and assets here are left without a location. The assets themselves are not deleted."}
+          message={"Delete " + confirmDel.name + "? Anything inside it moves up one level, and assets here are left without a location. The assets themselves are not deleted. " + HOLD_NOTE}
           onConfirm={remove} onCancel={() => setConfirmDel(null)} />
       )}
     </div>
@@ -12328,7 +12330,7 @@ function ProjectPhotosEditor({ data, onChange, userId, status, onSuggestStatus }
       try {
         if (take[i].size > 25 * 1024 * 1024) throw new Error("A photo is over 25MB.");
         const blob = await compressPhoto(take[i]);
-        if (!(await storageHasRoom(blob.size))) throw new Error("Your storage is full. Delete files you no longer need or upgrade for more space.");
+        if (!(await storageHasRoom(blob.size))) throw new Error("Your storage is full. Remove files you no longer need or upgrade for more space. Deleted items free their space after 30 days.");
         const path = `${userId}/project-${dataRef.current.id || "new"}-${kind}-${Date.now()}-${i}.jpg`;
         const { error: upErr } = await supabase.storage.from("expense-files").upload(path, blob, { contentType: "image/jpeg" });
         if (upErr) throw new Error("Upload failed. Check your connection and try again.");
@@ -16934,7 +16936,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         const ct = tasks.find(x => x.id === confirm);
         return (ct?.series_id && ct.status !== "Completed")
           ? <SeriesDeleteDialog task={ct} onOnly={()=>confirmDel("one")} onLater={()=>confirmDel("later")} onCancel={()=>setConfirm(null)}/>
-          : <Confirm message="This task will be permanently deleted." onConfirm={()=>confirmDel("one")} onCancel={()=>setConfirm(null)}/>;
+          : <Confirm message={"This task will be deleted. " + HOLD_NOTE} onConfirm={()=>confirmDel("one")} onCancel={()=>setConfirm(null)}/>;
       })()}
     </div>
   );
@@ -18303,7 +18305,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     if (!error) {
       // The file stays with the held record for 30 days (Recently deleted); the daily cleanup removes it afterwards. That covers the item photo and the files on its service entries.
       setAssets(assets.filter(a => a.id !== id));
-      toast("Asset permanently deleted","error");
+      toast("Asset deleted","error");
       setSelectedAsset(null);
     } else toast("Couldn't delete this item. Check your connection and try again.","error");
     setRetireConfirm(null);
@@ -19153,7 +19155,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
             </Modal>
           )
         )}
-        {confirm && <Confirm message="This asset and its service history will be permanently deleted." onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+        {confirm && <Confirm message={"This asset and its service history will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
         {/* ── Retire-first dialog ── */}
         {retirePrompt && (
           <div className="overlay" onClick={e=>e.target===e.currentTarget&&setRetirePrompt(null)}>
@@ -19171,7 +19173,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
                   </button>
                   <button className="btn btn-ghost" style={{width:"100%",color:"var(--red)",fontSize:".82rem"}}
                     onClick={()=>{setRetireConfirm(retirePrompt);setRetirePrompt(null);}}>
-                    Permanently delete instead
+                    Delete instead
                   </button>
                 </div>
               </div>
@@ -19181,13 +19183,13 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         {/* ── Hard delete confirmation — only after declining retire ── */}
         {retireConfirm && (
           <Confirm
-            message="This will permanently delete the asset and all its service history. This cannot be undone. Are you sure?"
+            message={"This will delete the asset and all its service history. " + HOLD_NOTE + " Are you sure?"}
             onConfirm={confirmDel}
             onCancel={()=>setRetireConfirm(null)}
           />
         )}
         {serviceModal && <Modal title={serviceEditId?"Edit Service Log":"Log Service"} onClose={()=>{discardUnsavedTaskFiles(serviceEditData);setServiceModal(false);}} onSave={saveService}><ServiceLogForm data={serviceEditData} onChange={setServiceEditData} planData={planData} onUpgrade={onUpgrade} userId={userId} contractors={contractors} onDelete={serviceEditId ? () => { discardUnsavedTaskFiles(serviceEditData); setServiceModal(false); setServiceConfirm(serviceEditId); } : null}/></Modal>}
-        {serviceConfirm && <Confirm message="This service log entry will be permanently deleted." onConfirm={confirmDelService} onCancel={()=>setServiceConfirm(null)}/>}
+        {serviceConfirm && <Confirm message={"This service log entry will be deleted. " + HOLD_NOTE} onConfirm={confirmDelService} onCancel={()=>setServiceConfirm(null)}/>}
         {lightbox && <Lightbox src={lightbox} onClose={()=>setLightbox(null)}/>}
         {assessOpen && (
           <AssessFlow asset={asset} userId={userId} propertyId={propertyId} profile={profile} tasks={tasks} planData={planData}
@@ -19557,7 +19559,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
           </Modal>
         )
       )}
-      {confirm && <Confirm message="This asset and its service history will be permanently deleted." onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+      {confirm && <Confirm message={"This asset and its service history will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
       {retirePrompt && !retireConfirm && (
         <div className="overlay" onClick={e=>e.target===e.currentTarget&&setRetirePrompt(null)}>
           <div className="modal">
@@ -19574,7 +19576,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
                 </button>
                 <button className="btn btn-ghost" style={{width:"100%",color:"var(--red)",fontSize:".82rem"}}
                   onClick={()=>{setRetireConfirm(retirePrompt);setRetirePrompt(null);}}>
-                  Permanently delete instead
+                  Delete instead
                 </button>
               </div>
             </div>
@@ -19583,13 +19585,13 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       )}
       {retireConfirm && (
         <Confirm
-          message="This will permanently delete the asset and all its service history. This cannot be undone. Are you sure?"
+          message={"This will delete the asset and all its service history. " + HOLD_NOTE + " Are you sure?"}
           onConfirm={confirmDel}
           onCancel={()=>setRetireConfirm(null)}
         />
       )}
       {serviceModal && <Modal title={serviceEditId?"Edit Service Log":"Log Service"} onClose={()=>{discardUnsavedTaskFiles(serviceEditData);setServiceModal(false);}} onSave={saveService}><ServiceLogForm data={serviceEditData} onChange={setServiceEditData} planData={planData} onUpgrade={onUpgrade} userId={userId} contractors={contractors} onDelete={serviceEditId ? () => { discardUnsavedTaskFiles(serviceEditData); setServiceModal(false); setServiceConfirm(serviceEditId); } : null}/></Modal>}
-      {serviceConfirm && <Confirm message="This service log entry will be permanently deleted." onConfirm={confirmDelService} onCancel={()=>setServiceConfirm(null)}/>}
+      {serviceConfirm && <Confirm message={"This service log entry will be deleted. " + HOLD_NOTE} onConfirm={confirmDelService} onCancel={()=>setServiceConfirm(null)}/>}
       {warrantyModal && <Modal title={warrantyEditId?"Edit Warranty":"Track a Warranty"} onClose={()=>setWarrantyModal(false)} onSave={saveWarranty}><WarrantyOnlyForm data={warrantyData} onChange={setWarrantyData} userId={userId} planData={planData} onUpgrade={onUpgrade} assets={assets}/></Modal>}
       {lightbox && <Lightbox src={lightbox} onClose={()=>setLightbox(null)}/>}
     </div>
@@ -20740,17 +20742,17 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
       )}
       {costConfirm && (() => {
         const paid = paidFor(costConfirm);
-        if (!paid.length) return <Confirm message="This fixed cost will be permanently deleted." onConfirm={deleteCost} onCancel={() => { setCostConfirm(null); setRemovePaid(false); }} />;
+        if (!paid.length) return <Confirm message={"This fixed cost will be deleted. " + HOLD_NOTE} onConfirm={deleteCost} onCancel={() => { setCostConfirm(null); setRemovePaid(false); }} />;
         return (
           <Modal title="Delete this fixed cost?" onClose={() => { setCostConfirm(null); setRemovePaid(false); }}
             footer={(<div className="modal-footer"><button className="btn btn-ghost" onClick={() => { setCostConfirm(null); setRemovePaid(false); }}>Cancel</button><button className="btn btn-primary" style={{ background: "var(--red)" }} onClick={deleteCost}>Delete</button></div>)}>
-            <p style={{ marginTop: 0 }}>The cost will be permanently deleted and no more payments will be added.</p>
+            <p style={{ marginTop: 0 }}>The cost will be deleted and no more payments will be added. {HOLD_NOTE}</p>
             <FcCheck checked={removePaid} onChange={setRemovePaid} label={`Also delete the ${paid.length} payment${paid.length === 1 ? "" : "s"} it added to Expenses`}
               help={removePaid ? "Your totals and year in review will no longer include them." : "Leave this off to keep them as a record of what you paid."} />
           </Modal>
         );
       })()}
-      {dupeConfirm && <Confirm message={`${fcJoin(dupes.map(d => d.name))} will be deleted from your typed-in costs. The linked version stays.`} onConfirm={removeDupes} onCancel={() => setDupeConfirm(false)} />}
+      {dupeConfirm && <Confirm message={`${fcJoin(dupes.map(d => d.name))} will be deleted from your typed-in costs. The linked version stays. ${HOLD_NOTE}`} onConfirm={removeDupes} onCancel={() => setDupeConfirm(false)} />}
       {linkRow && linkRow.linked !== "records" && (() => {
         const fromIns = linkRow.linked === "insurance";
         const nd = fcNextDue(linkRow, today);
@@ -20782,7 +20784,7 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
         );
       })()}
       {taxModal && <TaxBillModal bill={taxModal.bill} bills={taxBills} costs={realCosts} userId={userId} propertyId={propertyId} planData={planData} onUpgrade={onUpgrade} toast={toast} onClose={() => setTaxModal(null)} onSaved={onTaxSaved} />}
-      {billConfirm && <Confirm message={`The ${billConfirm.tax_year} tax bill will be permanently deleted.`} onConfirm={deleteBill} onCancel={() => setBillConfirm(null)} />}
+      {billConfirm && <Confirm message={`The ${billConfirm.tax_year} tax bill will be deleted. ${HOLD_NOTE}`} onConfirm={deleteBill} onCancel={() => setBillConfirm(null)} />}
     </>
   );
 
@@ -24128,13 +24130,13 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       )}
 
       {modal && <Modal title={editId?"Edit Expense":"Log Expense"} onClose={()=>{setModal(false);clearExpenseDraft();}} onSave={save}><ExpenseForm data={editData} onChange={setEditData} projects={projects} userId={userId} planData={planData} onUpgrade={onUpgrade} contractors={contractors}/></Modal>}
-      {confirm && <Confirm message="This expense will be permanently deleted." onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+      {confirm && <Confirm message={"This expense will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
       {projectModal && <Modal title={projectEditId?"Edit Project":"New Project"} onClose={()=>setProjectModal(false)} onSave={saveProject}><ProjectForm data={projectEditData} onChange={setProjectEditData} userId={userId} contractors={contractors} homeValue={homeValue} planData={planData} onUpgrade={onUpgrade} propertyAddress={propertyAddress}/></Modal>}
-      {projectConfirm && <Confirm message="This project will be permanently deleted. Expenses linked to it will remain but lose the project link." onConfirm={confirmDelProject} onCancel={()=>setProjectConfirm(null)}/>}
+      {projectConfirm && <Confirm message={"This project will be deleted. Expenses linked to it will remain but lose the project link. " + HOLD_NOTE} onConfirm={confirmDelProject} onCancel={()=>setProjectConfirm(null)}/>}
       {utilModal && <Modal title={utilEditId?"Edit Utility":"Add Utility"} onClose={()=>setUtilModal(false)} onSave={saveUtil}><UtilityForm data={utilEditData} onChange={setUtilEditData}/></Modal>}
-      {utilConfirm && <Confirm message="This utility and all its bill history will be permanently deleted." onConfirm={confirmDelUtil} onCancel={()=>setUtilConfirm(null)}/>}
+      {utilConfirm && <Confirm message={"This utility and all its bill history will be deleted. " + HOLD_NOTE} onConfirm={confirmDelUtil} onCancel={()=>setUtilConfirm(null)}/>}
       {billModal && <Modal title={billEditId?"Edit Bill":"Log Bill"} onClose={()=>{setBillModal(false);clearBillDraft();}} onSave={saveBill}><BillForm data={billEditData} onChange={setBillEditData} utility={activeUtil} userId={userId} planData={planData} onUpgrade={onUpgrade} onDelete={billEditId ? ()=>{ setBillModal(false); clearBillDraft(); setBillConfirm(billEditId); } : null}/></Modal>}
-      {billConfirm && <Confirm message="This bill will be permanently deleted." onConfirm={confirmDelBill} onCancel={()=>setBillConfirm(null)}/>}
+      {billConfirm && <Confirm message={"This bill will be deleted. " + HOLD_NOTE} onConfirm={confirmDelBill} onCancel={()=>setBillConfirm(null)}/>}
       {lightbox && <Lightbox src={lightbox} onClose={()=>setLightbox(null)}/>}
     </div>
   );
@@ -24624,7 +24626,7 @@ function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, p
           <DocumentForm data={editData} onChange={setEditData} userId={userId} assets={assets} projects={projects} planData={planData} onUpgrade={onUpgrade} homes={homes} onUploaded={pth=>{ uploadedRef.current.push(pth); }} onDiscard={async url=>{ const pth=storagePathFromUrl(url); if(pth && uploadedRef.current.includes(pth)){ uploadedRef.current=uploadedRef.current.filter(x=>x!==pth); try{ await supabase.storage.from("expense-files").remove([pth]); }catch{} notifyStorageChanged(); } }}/>
         </Modal>
       )}
-      {confirm && <Confirm message="This document and its file will be permanently deleted." onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+      {confirm && <Confirm message={"This document and its file will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
     </div>
   );
 }
@@ -25473,7 +25475,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
           </div>
           </div>{/* /cr-detail */}
         </div>
-        {confirm&&<Confirm message={`Remove ${c.name} from your rolodex?`} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+        {confirm&&<Confirm message={`Remove ${c.name} from your rolodex? ${HOLD_NOTE}`} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
         {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={()=>setModal(false)} onSave={save}><ContractorForm data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
       </div>
     );
@@ -25573,7 +25575,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
       </div>
 
       {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={()=>setModal(false)} onSave={save}><ContractorForm data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
-      {confirm&&<Confirm message="Remove this contractor from your rolodex?" onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
+      {confirm&&<Confirm message={"Remove this contractor from your rolodex? " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
     </div>
   );
 }
@@ -36517,7 +36519,7 @@ const PRICING_FAQ = [
   ["How much do Plus and Pro cost?","Plus is $7.99 a month or $63.99 a year. Pro is $14.99 a month or $119.99 a year. Paying yearly saves about 33% compared with paying monthly."],
   ["What do I get with Plus?","Plus adds the AI tools: scanning of receipts, appliance nameplates, utility bills and insurance policies, property tax bills read and explained in plain English with a year-by-year comparison, home inspection reports turned into equipment and tasks, condition assessments from photos (5 a month), Ask Steadwell (30 questions a month), AI before and after project reviews (3 a month), the home health score, the 5-year cost forecast, the project ROI calculator, a home history report and 10 GB of document and photo storage."],
   ["What do I get with Pro?","Pro includes everything in Plus with higher AI limits (25 condition assessments, 150 Ask Steadwell questions and 15 project reviews a month), up to three properties, shared access so you can invite a spouse or team member and assign tasks, 50 GB of document and photo storage and priority support."],
-  ["How much storage do I get?","Photos, receipts and documents all count toward one storage total: 250 MB on Free (up to 5 files), 10 GB on Plus and 50 GB on Pro, shared across all three Pro properties. You can see what is using your space in Account Settings and the Documents tab, and deleting a file frees its space right away. Each file can be up to 50MB."],
+  ["How much storage do I get?","Photos, receipts and documents all count toward one storage total: 250 MB on Free (up to 5 files), 10 GB on Plus and 50 GB on Pro, shared across all three Pro properties. You can see what is using your space in Account Settings and the Documents tab, Deleting an item moves it to Recently deleted for 30 days, and its files count toward your storage until they are removed for good. Removing a file from an item you keep frees its space right away. Each file can be up to 50MB."],
   ["Can I cancel any time?","Yes. Cancel from Account Settings whenever you like. Cancelling stops future renewals right away, and you keep access until the end of the period you already paid for. Paid plans renew automatically until you cancel, and the Terms of Service have the full billing details."],
   ["Do I need a credit card to try Steadwell?","No. You can create a free account and use it for as long as you like without entering a card. A card is only needed if you choose Plus or Pro, and payments are handled by Stripe, so Steadwell never stores your card details."],
   ["Which plan do I need if I own more than one property?","Pro. Free and Plus cover one property, and Pro covers up to three, each with its own assets, tasks, documents and bills."],
@@ -40862,7 +40864,7 @@ function TermsPage() {
     {t:"5. Plans and Pricing",b:"Free Plan — no cost, one property: home setup wizard, unlimited asset and warranty tracking, 30-day and 7-day expiry alerts, safety recall alerts, maintenance scheduling, basic recurring tasks, insurance and claim tracking, contractor rolodex, expense tracking, email inbox capture, 250 MB of document and photo storage, and email reminders. Plus Plan — $7.99/month or $63.99/year, one property: everything in Free, plus AI receipt and nameplate scanning, Smart Fill model lookup, full recurring task intervals, home health score breakdown, 5-year cost forecast, 10 GB of document and photo storage, and project ROI calculator. Pro Plan — $14.99/month or $119.99/year, up to 3 properties: everything in Plus, plus multi-property support, shared household access, and 50 GB of document and photo storage across all properties. Both monthly and annual paid plans automatically renew at the then-current price for the same billing period (monthly or annual) until you cancel. Annual subscribers receive an email reminder between 30 and 40 days before each renewal date; monthly subscribers receive an annual reminder of the recurring charge. If we increase the price of your plan, we will provide at least 45 days' advance notice by email before the new price applies to you and give you the opportunity to cancel before it takes effect — continued use of the Service after the new price applies constitutes acceptance of it. Cancel anytime from Account Settings; cancellation stops future renewals immediately, and access continues through the end of the billing period you already paid for. No prorated refunds for partial months. If you believe you were charged in error, contact hello@trysteadwell.app within 48 hours of the charge and we will review it. We do not offer refunds based on non-use or change of mind. Payments processed by Stripe — we do not store your card information."},
     {t:"6. Agent Gift Program",b:"Participating real estate agents may gift a client a complimentary 90-day trial of Steadwell Plus at no cost and without collecting payment information. If you receive a gift, the referring agent has provided us with your name and email address for the sole purpose of sending you the gift invitation; see our Privacy Policy for how that information is handled, and contact privacy@trysteadwell.app if you'd like it removed before you create an account. At the end of the 90-day period, a claimed gift account automatically converts to the Free plan unless you choose to subscribe to a paid plan — no card is charged and no action is required on your part to avoid a charge. The gift is offered at Steadwell's discretion and may be modified, extended, or discontinued at any time. Agents who participate in referral or affiliate programs are subject to separate program terms governing disclosure obligations and any commission payable to them."},
     {t:"7. Digital Products — Homebuyer Guides",b:"Steadwell sells downloadable PDF guides (\"Digital Products\") through our Guides store at trysteadwell.app/guides. By purchasing a Digital Product, you receive a personal, non-exclusive, non-transferable license to download, save, and use the guide for your own personal, non-commercial purposes. All sales of Digital Products are final and non-refundable. Because digital files can be downloaded and retained immediately upon purchase, we do not offer refunds under any circumstances except where the file is technically defective (corrupted, blank, or unreadable) and we are unable to deliver a working replacement — in which case contact hello@trysteadwell.app within 48 hours of purchase with a description of the issue. Refunds are not available on the basis of content, format preference, or change of mind. By completing your purchase you acknowledge and accept this no-refund policy. You may not reproduce, redistribute, resell, sublicense, or share Digital Products with others. Digital Products are delivered via a secure, time-limited download link sent to your email address after purchase. Links expire after 24 hours; contact us if you need a new link. Steadwell guides are researched and written with the assistance of AI, including Claude by Anthropic, and reviewed for accuracy prior to publication. They are provided for general informational purposes only and do not constitute legal, financial, real estate, or professional advice. AI-generated content may contain errors, omissions, or outdated information. Local laws, programs, incentives, and market conditions change frequently — always verify information with licensed real estate professionals, attorneys, lenders, and local housing authorities in your area before making any home purchase or financial decision. Steadwell, LLC makes no representations or warranties as to the accuracy, completeness, or currentness of any guide."},
-    {t:"8. Your Content",b:"You own everything you upload, create, or store in Steadwell — your documents, photos, records, and data are yours. To operate the Service, you grant Steadwell, LLC a limited, non-exclusive, royalty-free, worldwide license to store, process, display, and transmit your content solely for the purpose of providing and improving the Service for you. This license terminates when you delete the content or close your account. We do not sell, license, or share your content with third parties except as described in our Privacy Policy. You represent and warrant that you have all necessary rights to upload any content you submit. Avoid uploading documents that show full Social Security numbers or financial account numbers where not necessary — crop or redact them first where possible. You may export or permanently delete your data at any time from Account Settings. When you delete your account, we begin permanent deletion of your content within 30 days."},
+    {t:"8. Your Content",b:"You own everything you upload, create, or store in Steadwell — your documents, photos, records, and data are yours. To operate the Service, you grant Steadwell, LLC a limited, non-exclusive, royalty-free, worldwide license to store, process, display, and transmit your content solely for the purpose of providing and improving the Service for you. This license terminates when we delete the content. We do not sell, license, or share your content with third parties except as described in our Privacy Policy. You represent and warrant that you have all necessary rights to upload any content you submit. Avoid uploading documents that show full Social Security numbers or financial account numbers where not necessary — crop or redact them first where possible. You may export your data, delete items, or delete your account at any time from Account Settings. When you delete an item, we may keep it, with any attached files, for approximately 30 days so you can restore it, and then delete it. Restoring is a convenience, not a backup service, and we do not guarantee that a deleted item can be restored. When you delete your account, we begin permanent deletion of your content, including any items still held, within 30 days."},
     {t:"9. AI-Powered Features",b:"Steadwell uses Claude, an AI model developed by Anthropic, to power document scanning, email receipt parsing, and appliance nameplate recognition. AI-extracted data is provided for your convenience and review — it may be incomplete or incorrect. You are responsible for reviewing and confirming all AI-extracted data before saving it to your records. We make no warranty about the accuracy of AI outputs."},
     {t:"10. Property and Recall Data",b:"Property value estimates, the ROI calculator, and the 5-year cost forecast are estimates only, sourced in part from third-party providers including Zillow via APIllow, and are for informational reference only. They are not appraisals, broker price opinions, professional valuations, or guarantees of future cost or value. Do not rely on them for any financial, legal, or real estate decision. Safety recall information is sourced from the CPSC database. While we strive to surface relevant recalls, Steadwell does not guarantee that all applicable recalls will be identified. Always verify recall information directly at SaferProducts.gov."},
     {t:"11. Third-Party Services",b:"The Service integrates with the following providers, each governed by their own terms: Supabase (database, authentication, and file storage); Stripe (payment processing); Resend (email delivery and inbound email capture); Anthropic (AI parsing via the Claude API); APIllow / Zillow (property data); and Google Places API (address autocomplete). Your use of the Service implies acceptance of these providers\' terms as they apply to data processed on your behalf."},
@@ -40884,7 +40886,7 @@ function TermsPage() {
       <main id="terms-main" tabIndex={-1} style={S.main}>
         <div style={S.eyebrow}>Legal</div>
         <h1 style={S.title}>Terms of Service</h1>
-        <p style={S.meta}>Effective date: July 9, 2026 &nbsp;&middot;&nbsp; Last updated: September 22, 2026</p>
+        <p style={S.meta}>Effective date: July 9, 2026 &nbsp;&middot;&nbsp; Last updated: December 10, 2026</p>
         <div style={S.notice}><strong style={{color:"#C16140"}}>Plain-English summary:</strong> Steadwell, LLC is a home management platform for US homeowners 18+ — available nationwide, incorporated in Florida. You own your data and can delete it anytime. AI features extract data for your review — verify before saving. Property values are estimates, not appraisals. Free plan is genuinely free. Plus is $7.99/month or $63.99/year. Pro is $14.99/month or $119.99/year. Florida law and individual arbitration govern disputes.</div>
         {sections.map(({t,b})=><div key={t}><h2 style={S.h2}>{t}</h2><p style={S.p}>{b}</p></div>)}
         <div style={S.cta}>
@@ -40926,7 +40928,7 @@ function PrivacyPage() {
     {t:"7. Optional: Contractor Insights Program",b:"If you choose to opt in from Settings → Privacy, we may share de-identified, aggregated, non-personal trends — such as regional data about home system ages or common maintenance needs — with local contractor partners. This program never includes your name, address, contact information, property details, service history, uploaded documents, or any data that could identify you. We do not sell your information under this program. You can opt in or out at any time from Settings, and this choice has no effect on your access to any Steadwell feature."},
     {t:"8. Your Unique Email Capture Address",b:"Each property in Steadwell gets a unique inbound email address (e.g., robert-7f3a91c2b8d04e65a1c9@in.trysteadwell.app). Emails forwarded to this address — including receipts, invoices, and home documents — are processed by our email capture system and Anthropic's Claude API to extract relevant details. The original email content and any attachments are stored in your account. You can review, edit, save, or dismiss every captured email from your Email Inbox in the app."},
     {t:"9. Digital Product Purchases",b:"When you purchase a homebuyer guide or other Digital Product from our Guides store, your payment is processed by Stripe. We receive confirmation of your purchase (email address, product purchased, and amount) but never your card details. We store a record of your purchase to enable delivery and to handle any support requests. Purchase records are retained for 7 years for tax and accounting compliance. Purchased guide files are delivered via a secure, time-limited signed URL and are not stored permanently on our servers after delivery. We do not share your purchase history with third parties except as required by law or to process your payment through Stripe. Our homebuyer guides are created with the assistance of AI tools including Claude by Anthropic. No personal data from Steadwell users is used in the creation of these guides."},
-    {t:"10. Data Retention",b:"Your data is retained for as long as your account is active. If you delete your account, we begin permanent deletion of your personal data within 30 days. Encrypted backups may retain data for up to 90 additional days before purge. We retain limited transaction records as required by law for tax and financial compliance purposes."},
+    {t:"10. Data Retention",b:"Your data is retained for as long as your account is active. When you delete an item, we keep a copy, with any attached files, for approximately 30 days so you can restore it, and then delete it. If you delete your account, we begin permanent deletion of your personal data, including any items still held, within 30 days. Encrypted backups may retain data for up to 90 additional days before purge. We retain limited transaction records as required by law for tax and financial compliance purposes."},
     {t:"11. Security and Data Breach Notification",b:"We take security seriously. All data is encrypted in transit using TLS 1.2 or higher and encrypted at rest. Passwords are hashed using industry-standard algorithms and never stored in plain text. Row-level security in our database ensures that users cannot access each other's data. We maintain multi-factor authentication on all administrative accounts. No system is 100% secure — if you believe your account has been compromised, contact hello@trysteadwell.app immediately. In the event of a security breach affecting your personal information, we will notify affected users as required under Florida's Information Protection Act (§ 501.171, Fla. Stat.) and any other applicable law. Notifications will be sent to your registered email address."},
     {t:"12. Your Rights and Choices",b:"You may access, review, correct, export, or delete your data at any time from Account Settings. To request a copy of your data or submit a deletion request, email privacy@trysteadwell.app — we respond within 45 days. You may unsubscribe from non-essential emails (weekly digests, reminders) at any time via the unsubscribe link in any email or from Settings → Privacy. Time-sensitive warranty alerts may still be sent regardless of digest preferences. Our administrators can access account data to provide support and investigate abuse; this access is logged and limited to what's needed for that purpose."},
     {t:"13. Do Not Track and Global Privacy Control",b:"Some browsers send a \"Do Not Track\" (DNT) signal, and some send the \"Global Privacy Control\" (GPC) signal. Because we do not sell or share your personal information for cross-context behavioral advertising, and we do not serve third-party ads, these signals do not change how we handle your data — but we honor GPC as a valid opt-out-of-sale-or-sharing preference for any California visitor who sends it, consistent with Section 14."},
@@ -40943,7 +40945,7 @@ function PrivacyPage() {
       <main id="privacy-main" tabIndex={-1} style={S.main}>
         <div style={S.eyebrow}>Legal</div>
         <h1 style={S.title}>Privacy Policy</h1>
-        <p style={S.meta}>Effective date: July 9, 2026 &nbsp;&middot;&nbsp; Last updated: October 1, 2026</p>
+        <p style={S.meta}>Effective date: July 9, 2026 &nbsp;&middot;&nbsp; Last updated: December 10, 2026</p>
         <div style={S.notice}><strong style={{color:"#C16140"}}>Plain-English summary:</strong> We store your home data to run the Service — we never sell it, never show you ads, and never share it without your consent. AI features (scanning, email capture) send content to Anthropic's Claude API, which does not train on your data. There's an optional, off-by-default program to share anonymized regional trends with local contractors — your personal data is never included. You own your data, can export it anytime, and can permanently delete your account from Settings.</div>
         {sections.map(({t,b})=><div key={t}><h2 style={S.h2}>{t}</h2><p style={S.p}>{b}</p></div>)}
         <div style={S.cta}>
@@ -42315,7 +42317,7 @@ function limitBlocked(limit, planData, onUpgrade, setErr) {
   if (limit.ok) return false;
   const label = planData?.label || "Free";
   const msg = limit.reason === "storage"
-    ? `Your ${label} storage is full. Delete files you no longer need${label === "Pro" ? "." : " or upgrade for more space."}`
+    ? `Your ${label} storage is full. Remove files you no longer need${label === "Pro" ? "." : " or upgrade for more space."} Deleted items free their space after 30 days.`
     : `File limit reached (${limit.max} files on ${label}). Upgrade to add more.`;
   if (setErr) setErr(msg);
   if (onUpgrade && label !== "Pro") onUpgrade();
@@ -42394,8 +42396,8 @@ function StorageUsage({ planData, onUpgrade, collapsible = false }) {
       )}
       {state !== "ok" && (
         <div className="stor-note">
-          {state === "full" ? "Storage is full. Delete files you no longer need" : "Storage is getting full. Delete files you no longer need"}
-          {canUpgrade ? <> or <button type="button" className="stor-up" onClick={onUpgrade}>upgrade for more space</button></> : null}.
+          {state === "full" ? "Storage is full. Remove files you no longer need" : "Storage is getting full. Remove files you no longer need"}
+          {canUpgrade ? <> or <button type="button" className="stor-up" onClick={onUpgrade}>upgrade for more space</button></> : null}. Deleted items free their space after 30 days.
         </div>
       )}
     </div>
