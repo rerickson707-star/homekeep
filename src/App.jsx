@@ -21644,6 +21644,323 @@ function ProjectAIReview({ project: p, roiData, homeValue, propertyAddress, spen
   );
 }
 
+// ─── HOME SPEND ITEMS (v499) ──────────────────────────────────────────────────
+// Service log costs and utility bills turned into expense-like rows. The Money tab and the all-homes summary both use
+// this, so a home's totals are the same on both screens.
+function homeSpendParts({ serviceLogs = [], bills = [], utilities = [], assets = [] }) {
+  // Convert service logs to expense-like objects for display
+  const serviceAsExpenses = (serviceLogs || [])
+    .filter(s => s.cost > 0)
+    .map(s => {
+      const linkedAsset = (assets || []).find(a => a.id === s.asset_id);
+      return {
+        id: `svc-${s.id}`,
+        description: s.description,
+        amount: s.cost,
+        date: s.service_date,
+        category: "Maintenance",
+        vendor: s.vendor || "",
+        notes: s.notes || "",
+        _isServiceLog: true,
+        _serviceLogId: s.id,
+        _assetId: s.asset_id || null,
+        _assetName: linkedAsset?.item || null,
+      };
+    });
+
+  // Convert utility bills to expense-like objects too — previously they were
+  // folded into allTotal/thisYrTotalWithService but never appeared in
+  // allExpenseItems, so "All time home spend" counted them while the "All"
+  // category list (and its item count) never listed them at all.
+  const billsAsExpenses = (bills || []).map(b => {
+    const util = (utilities || []).find(x => x.id === b.utility_id);
+    const utype = util?.type || b.type;
+    const tlabel = UTIL_TYPES[utype]?.label || "Utility";
+    return {
+      id: `bill-${b.id}`,
+      description: `${tlabel} bill`,
+      amount: b.amount,
+      date: b.bill_date,
+      category: "Utilities",
+      // Show the provider/account name (e.g. "Duke Energy") when it adds
+      // information beyond the type label already in the title.
+      vendor: util?.name && util.name !== tlabel ? util.name : "",
+      notes: b.notes || "",
+      _isBill: true,
+      _billId: b.id,
+      _utype: utype || "other",
+    };
+  });
+  return { serviceAsExpenses, billsAsExpenses };
+}
+const homeSpendItems = ({ expenses = [], serviceLogs = [], bills = [], utilities = [], assets = [] }) => {
+  const { serviceAsExpenses, billsAsExpenses } = homeSpendParts({ serviceLogs, bills, utilities, assets });
+  return [...expenses, ...serviceAsExpenses, ...billsAsExpenses];
+};
+
+// ─── ALL HOMES SUMMARY (v499) ─────────────────────────────────────────────────
+// One page across every home the person can open: what each home has cost this year, split into regular costs,
+// maintenance, repairs and projects, and where its tasks stand. Read only: nothing is stored or changed.
+// Spending uses the same rows as the Money tab (homeSpendItems), so the numbers match that screen.
+const AH_BUCKETS = [
+  { key: "fixed",       label: "Fixed costs",      hint: "Mortgage, tax, insurance, HOA and other set payments", color: "#A9B5AE" },
+  { key: "utilities",   label: "Utilities",        hint: "Utility bills",                                        color: "#B8861E" },
+  { key: "maintenance", label: "Maintenance",      hint: "Completed tasks and service visits",                   color: "#234A3D" },
+  { key: "repairs",     label: "Repairs & other",  hint: "Other costs logged in Money",                          color: "#C16140" },
+  { key: "projects",    label: "Projects",         hint: "Costs logged to a project",                            color: "#3A7AAF" },
+];
+const ahBucketOf = e => e._isBill ? "utilities" : e.fixed_ref ? "fixed" : e.project_id ? "projects"
+  : (e._isServiceLog || /^Task #/.test(String(e.notes || ""))) ? "maintenance" : "repairs";
+const ahAddDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return localISO(d); };
+
+function buildHomeSummary({ home, year, today = localISO(), tasks = [], expenses = [], serviceLogs = [], bills = [], utilities = [], assets = [], projects = [] }) {
+  const y = String(year);
+  const items = homeSpendItems({ expenses, serviceLogs, bills, utilities, assets }).filter(e => String(e.date || "").slice(0, 4) === y);
+  const spend = {}; AH_BUCKETS.forEach(b => { spend[b.key] = 0; });
+  items.forEach(e => { spend[ahBucketOf(e)] += Number(e.amount || 0); });
+  const total = AH_BUCKETS.reduce((t, b) => t + spend[b.key], 0);
+  const upkeep = items.filter(e => !e.fixed_ref && !e._isBill);
+  const biggest = [...upkeep].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0))[0] || null;
+
+  const listed = countableTasks(tasks);
+  const open = t => t.status !== "Completed" && t.status !== "Done" && t.status !== "Cancelled";
+  const due = t => String(t.due_date || "").slice(0, 10);
+  const in30 = ahAddDays(today, 30);
+  const overdue = listed.filter(t => isTaskOverdue(t, today));
+  const next30 = listed.filter(t => open(t) && due(t) && due(t) >= today && due(t) <= in30);
+  const restOfYear = listed.filter(t => open(t) && due(t) >= today && due(t).slice(0, 4) === y);
+  const completed = tasks.filter(t => t.status === "Completed" && due(t).slice(0, 4) === y);
+  const fixedSeries = new Set(tasks.filter(t => t.series_id && t.recur_mode === "fixed" && open(t)).map(t => t.series_id));
+  const repeatingOther = listed.filter(t => open(t) && t.recurring && !(t.series_id && t.recur_mode === "fixed"));
+  const nextUp = listed.filter(t => open(t) && due(t) >= today).sort((a, b) => due(a).localeCompare(due(b))).slice(0, 3)
+    .map(t => ({ title: t.title || "Task", date: due(t) }));
+  const soon = ahAddDays(today, 60);
+  const warrantiesEnding = assets.filter(a => !a.retired_at && a.expiry_date && String(a.expiry_date).slice(0, 10) >= today && String(a.expiry_date).slice(0, 10) <= soon)
+    .map(a => ({ item: a.item || "An item", date: String(a.expiry_date).slice(0, 10) })).sort((a, b) => a.date.localeCompare(b.date));
+  const activeProjects = projects.filter(p => p.status === "In Progress").map(p => p.name || "Project");
+  return {
+    id: home.id, name: homeShortName(home), address: home.address || "", shared: !!home._shared,
+    year: y, total, spend, count: items.length, biggest: biggest ? { description: biggest.description || "", amount: Number(biggest.amount || 0) } : null,
+    tasks: { overdue: overdue.length, next30: next30.length, restOfYear: restOfYear.length, completed: completed.length,
+      repeating: fixedSeries.size + repeatingOther.length, nextUp, overdueList: overdue.sort((a, b) => due(a).localeCompare(due(b))).slice(0, 3).map(t => ({ title: t.title || "Task", date: due(t) })) },
+    warrantiesEnding, activeProjects,
+  };
+}
+function combineHomeSummaries(list) {
+  const spend = {}; AH_BUCKETS.forEach(b => { spend[b.key] = list.reduce((t, h) => t + h.spend[b.key], 0); });
+  const sumT = k => list.reduce((t, h) => t + h.tasks[k], 0);
+  return { total: list.reduce((t, h) => t + h.total, 0), spend,
+    tasks: { overdue: sumT("overdue"), next30: sumT("next30"), restOfYear: sumT("restOfYear"), completed: sumT("completed"), repeating: sumT("repeating") } };
+}
+
+// Reads every row, 1,000 at a time, so a home with many repeating tasks is never cut short.
+async function ahFetchAll(make) {
+  const out = [];
+  for (let from = 0; from < 50000; from += 1000) {
+    const { data, error } = await make().range(from, from + 999);
+    if (error) return { data: null, error };
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return { data: out, error: null };
+}
+async function loadHomeData(home) {
+  const pid = home.id;
+  const [t, e, sl, w, pr, u] = await Promise.all([
+    ahFetchAll(() => supabase.from("tasks").select("*").eq("property_id", pid).order("id")),
+    ahFetchAll(() => supabase.from("expenses").select("*").eq("property_id", pid).order("id")),
+    ahFetchAll(() => supabase.from("asset_service_log").select("*").eq("property_id", pid).order("id")),
+    ahFetchAll(() => supabase.from("warranties").select("*").eq("property_id", pid).order("id")),
+    ahFetchAll(() => supabase.from("projects").select("*").eq("property_id", pid).order("id")),
+    ahFetchAll(() => supabase.from("utilities").select("*").eq("property_id", pid).order("id")),
+  ]);
+  const utilIds = (u.data || []).map(x => x.id);
+  const b = utilIds.length ? await ahFetchAll(() => supabase.from("utility_bills").select("*").in("utility_id", utilIds).order("id")) : { data: [], error: null };
+  const failed = [t, e, sl, w, pr, u, b].some(r => r.error);
+  return { failed, tasks: t.data || [], expenses: e.data || [], serviceLogs: sl.data || [], assets: w.data || [], projects: pr.data || [], utilities: u.data || [], bills: b.data || [] };
+}
+
+// Printable one-page sheet: homes across the top, the same lines for each, and an all-homes column.
+function allHomesHtml({ homes, all, year, today, preparedFor = "" }) {
+  const esc = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const w$ = v => "$" + Math.round(Number(v || 0)).toLocaleString("en-US");
+  const created = fmtD(today);
+  const multi = homes.length > 1;
+  const cols = homes.length + (multi ? 1 : 0);
+  const head = `<tr><th></th>${homes.map(h => `<th><div class="hn">${esc(h.name)}</div><div class="ha">${esc(h.address.split(",").slice(0, 2).join(","))}</div></th>`).join("")}${multi ? `<th class="all"><div class="hn">All homes</div><div class="ha">${homes.length} properties</div></th>` : ""}</tr>`;
+  const n = v => typeof v === "number" ? v.toLocaleString("en-US") : v;
+  const line = (label, vals, allVal, cls = "") => `<tr class="${cls}"><td class="lb">${label}</td>${vals.map(v => `<td class="r">${n(v)}</td>`).join("")}${multi ? `<td class="r all">${n(allVal)}</td>` : ""}</tr>`;
+  const sec = t => `<tr class="sec"><td colspan="${cols + 1}">${esc(t)}</td></tr>`;
+  const list = (arr, fn) => arr.length ? arr.map(fn).join("<br>") : `<span class="none">None</span>`;
+  const short = iso => new Date(iso + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const zero = v => v ? w$(v) : `<span class="none">$0</span>`;
+  const rows = [
+    sec(`Spent in ${year}`),
+    line("<b>Total spent</b>", homes.map(h => `<b>${w$(h.total)}</b>`), `<b>${w$(all.total)}</b>`, "tot"),
+    ...AH_BUCKETS.map(b => line(esc(b.label), homes.map(h => zero(h.spend[b.key])), zero(all.spend[b.key]))),
+    line("Biggest single cost", homes.map(h => h.biggest ? `${esc(h.biggest.description)}<br><span class="m">${w$(h.biggest.amount)}</span>` : `<span class="none">None</span>`), "", "txt"),
+    sec("Tasks"),
+    line("Overdue", homes.map(h => h.tasks.overdue ? `<b class="warn">${h.tasks.overdue}</b>` : "0"), all.tasks.overdue ? `<b class="warn">${all.tasks.overdue}</b>` : "0"),
+    line("Due in the next 30 days", homes.map(h => h.tasks.next30), all.tasks.next30),
+    line(`Still scheduled for ${year}`, homes.map(h => h.tasks.restOfYear), all.tasks.restOfYear),
+    line(`Completed in ${year}`, homes.map(h => h.tasks.completed), all.tasks.completed),
+    line("Repeating schedules running", homes.map(h => h.tasks.repeating), all.tasks.repeating),
+    line("Next up", homes.map(h => list(h.tasks.nextUp, t => `${esc(t.title)} <span class="m">${short(t.date)}</span>`)), "", "txt"),
+    ...(homes.some(h => h.tasks.overdueList.length) ? [line("Overdue tasks", homes.map(h => list(h.tasks.overdueList, t => `${esc(t.title)} <span class="m">${short(t.date)}</span>`)), "", "txt")] : []),
+    sec("Also worth knowing"),
+    line("Warranties ending in 60 days", homes.map(h => list(h.warrantiesEnding, w => `${esc(w.item)} <span class="m">${short(w.date)}</span>`)), "", "txt"),
+    line("Projects in progress", homes.map(h => list(h.activeProjects, p => esc(p))), "", "txt"),
+  ].join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>All homes summary ${esc(year)}</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Hanken+Grotesk:wght@400;600;700&display=swap"><style>
+  @page{size:${cols > 3 ? "landscape" : "portrait"};margin:12mm}
+  body{font-family:'Hanken Grotesk',Arial,sans-serif;color:#2A2723;margin:0;background:#ECE3D2;font-variant-numeric:lining-nums tabular-nums}
+  .page{max-width:${cols > 3 ? 1060 : 800}px;margin:24px auto 60px;background:#fff;padding:36px 40px 40px;box-shadow:0 2px 20px rgba(0,0,0,.08)}
+  .brand{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:2px solid #234A3D}
+  .brand .l{display:flex;align-items:center;gap:9px}.tile{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;background:#234A3D}
+  .wm{font-family:Fraunces,Georgia,serif;font-size:19px;font-weight:600;color:#234A3D}.meta{font-size:12px;color:#5E574F;text-align:right;line-height:1.5}
+  h1{font-family:Fraunces,Georgia,serif;font-size:30px;font-weight:600;color:#173026;margin:18px 0 2px}.sub{color:#5E574F;font-size:13.5px;margin-bottom:16px}
+  table{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+  th{text-align:right;vertical-align:bottom;padding:0 8px 8px;border-bottom:1.5px solid #8C8378}th:first-child{width:${cols > 3 ? 150 : 170}px}
+  .hn{font-family:Fraunces,Georgia,serif;font-size:14.5px;font-weight:600;color:#173026}.ha{font-size:11px;color:#5E574F;font-weight:400;margin-top:2px}
+  td{padding:6px 8px;border-bottom:1px solid #E6DECF;vertical-align:top}.r{text-align:right}.lb{color:#4A4440}
+  tr.txt td.r{font-size:11.5px;line-height:1.45}.m{color:#5E574F;white-space:nowrap}.none{color:#A8A09A}
+  tr.sec td{padding:16px 8px 6px;font-weight:700;font-size:11.5px;color:#234A3D;border-bottom:1.5px solid #234A3D;letter-spacing:.02em}
+  tr.tot td{font-size:14px}.all{background:#F6F1E7}.warn{color:#A34E31}
+  .note{font-size:11.5px;color:#5E574F;margin-top:14px;line-height:1.5}
+  .print-btn{position:fixed;top:14px;right:14px;background:#234A3D;color:#F4EDDF;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;font-family:inherit}
+  @media print{.print-btn{display:none}body{background:#fff}.page{margin:0;box-shadow:none;max-width:100%;padding:0}tr{break-inside:avoid}}
+  </style></head><body><button class="print-btn" onclick="window.print()">Save as PDF</button><div class="page">
+  <div class="brand"><div class="l"><span class="tile">${swMarkSvg(19, "#F4EDDF", "#D2876A")}</span><span class="wm">Steadwell</span></div><div class="meta">${preparedFor ? `Prepared for ${esc(preparedFor)}<br>` : ""}As of ${esc(created)}</div></div>
+  <h1>All homes summary</h1><div class="sub">Spending for January 1 to ${String(year) === today.slice(0, 4) ? esc(created) : "December 31, " + esc(year)} · tasks as of ${esc(created)}</div>
+  <table><thead>${head}</thead><tbody>${rows}</tbody></table>
+  <div class="note">Fixed costs are the set payments added from each home's Fixed costs list. Maintenance is the cost of completed tasks and service visits; repairs and other is everything else logged in Money that is not tied to a project. A repeating schedule counts once.</div>
+  </div></body></html>`;
+}
+
+function AllHomesSummary({ homes = [], activeId, onOpenHome, onClose, toast }) {
+  const thisYear = new Date().getFullYear();
+  const [year, setYear] = useState(thisYear);
+  const [data, setData] = useState(null);      // { [homeId]: loaded rows }
+  const [failed, setFailed] = useState([]);
+  const [reload, setReload] = useState(0);
+  const today = localISO();
+  useEffect(() => {
+    let alive = true;
+    setData(null); setFailed([]);
+    Promise.all(homes.map(h => loadHomeData(h).then(r => [h.id, r]))).then(pairs => {
+      if (!alive) return;
+      setData(Object.fromEntries(pairs));
+      setFailed(pairs.filter(([, r]) => r.failed).map(([id]) => homeShortName(homes.find(h => h.id === id))));
+    });
+    return () => { alive = false; };
+  }, [reload, homes.map(h => h.id).join(",")]);
+  const sums = data ? homes.map(h => buildHomeSummary({ home: h, year, today, ...data[h.id] })) : [];
+  const all = data ? combineHomeSummaries(sums) : null;
+  const years = data ? [...new Set([thisYear, ...homes.flatMap(h => [...(data[h.id].expenses || []), ...(data[h.id].bills || []).map(b => ({ date: b.bill_date }))]
+    .map(e => Number(String(e.date || "").slice(0, 4))).filter(n => n >= 2000 && n <= thisYear + 1))])].sort((a, b) => b - a) : [thisYear];
+  const w$ = v => "$" + Math.round(Number(v || 0)).toLocaleString("en-US");
+  const openPrint = () => {
+    let w = null;
+    try { w = window.open("", "_blank"); } catch { w = null; }
+    if (!w) { toast?.("Allow pop-ups to open the printable version", "error"); return; }
+    try { w.opener = null; w.document.write(allHomesHtml({ homes: sums, all, year, today })); w.document.close(); }
+    catch { try { w.close(); } catch { /* already closed */ } toast?.("Couldn't open the printable version", "error"); }
+    try { window.gtag?.("event", "all_homes_print", { homes: homes.length }); } catch { /* analytics only */ }
+  };
+  const stat = (n, label, warn) => (
+    <div style={{ flex: "1 1 0", minWidth: 0 }}>
+      <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.25rem", fontWeight: 600, color: warn ? "#A34E31" : "var(--dark)", lineHeight: 1.1 }}>{n}</div>
+      <div style={{ fontSize: ".72rem", color: "#6E665D", marginTop: 2, lineHeight: 1.3 }}>{label}</div>
+    </div>
+  );
+  const shortD = iso => new Date(iso + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return (
+    <div className="overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="All homes summary" data-testid="all-homes" style={{ maxWidth: 1080, width: "96vw" }}>
+        <div className="modal-handle" />
+        <div className="modal-hdr">
+          <span className="modal-title">All homes summary</span>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="modal-body" style={{ background: "var(--cream)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: ".6rem", flexWrap: "wrap", marginBottom: "1rem" }}>
+            <label style={{ fontSize: ".82rem", color: "#4A4440", display: "flex", alignItems: "center", gap: ".4rem", margin: 0, textTransform: "none", letterSpacing: 0, fontWeight: 600 }}>Spending for
+              <select value={year} onChange={e => setYear(Number(e.target.value))} aria-label="Year" style={{ width: "auto", padding: ".3rem 1.8rem .3rem .6rem" }}>{years.map(y => <option key={y} value={y}>{y}</option>)}</select>
+            </label>
+            <span style={{ fontSize: ".75rem", color: "#8A8178" }}>Tasks are as of today.</span>
+            <span style={{ flex: 1 }} />
+            <button className="btn btn-primary btn-sm" data-testid="all-homes-print" disabled={!data} onClick={openPrint}>Download PDF</button>
+          </div>
+          {failed.length > 0 && <LoadErrorBar what={[`details for ${joinWhat(failed)}`]} onRetry={() => setReload(n => n + 1)} />}
+          {!data ? (
+            <div style={{ display: "flex", alignItems: "center", gap: ".6rem", padding: "2rem 0", justifyContent: "center", color: "#6E665D", fontSize: ".9rem" }}><span className="spinner" style={{ width: 18, height: 18, borderWidth: 2 }} /> Loading {homes.length} homes…</div>
+          ) : (
+            <>
+              <div data-testid="all-homes-totals" style={{ background: "var(--pine)", color: "#F4EDDF", borderRadius: 16, padding: "1rem 1.1rem", marginBottom: "1rem" }}>
+                <div style={{ fontSize: ".78rem", opacity: .8 }}>All {homes.length} homes · {year}</div>
+                <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", marginTop: ".5rem" }}>
+                  {[[w$(all.total), "spent"], [all.tasks.overdue.toLocaleString(), "overdue tasks", all.tasks.overdue > 0], [all.tasks.next30.toLocaleString(), "due in 30 days"], [all.tasks.completed.toLocaleString(), `completed in ${year}`]].map(([n, l, warn]) => (
+                    <div key={l} style={{ flex: "1 1 110px" }}>
+                      <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.45rem", fontWeight: 600, color: warn ? "#F2B9A0" : "#F4EDDF" }}>{n}</div>
+                      <div style={{ fontSize: ".75rem", opacity: .8 }}>{l}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: ".85rem" }}>
+                {sums.map(h => (
+                  <div key={h.id} data-testid="home-card" style={{ background: "var(--white)", border: `1.5px solid ${h.id === activeId ? "var(--rust)" : "var(--stone)"}`, borderRadius: 16, padding: "1rem" }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: ".5rem" }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontFamily: "'Fraunces',serif", fontSize: "1.05rem", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.name}</div>
+                        <div style={{ fontSize: ".72rem", color: "#8A8178", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.address.split(",").slice(0, 2).join(",")}{h.shared ? " · shared with you" : ""}</div>
+                      </div>
+                      {onOpenHome && <button type="button" onClick={() => onOpenHome(h.id)} style={{ background: "none", border: "none", color: "var(--pine)", fontWeight: 700, fontSize: ".78rem", cursor: "pointer", fontFamily: "inherit", flexShrink: 0 }}>Open</button>}
+                    </div>
+                    <div style={{ marginTop: ".75rem", display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
+                      <span style={{ fontSize: ".78rem", color: "#6E665D" }}>Spent in {year}</span>
+                      <span style={{ fontFamily: "'Fraunces',serif", fontSize: "1.3rem", fontWeight: 600 }}>{w$(h.total)}</span>
+                    </div>
+                    {h.total > 0 && (
+                      <div aria-hidden="true" style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", margin: ".45rem 0 .5rem", background: "var(--cream2)" }}>
+                        {AH_BUCKETS.map(b => h.spend[b.key] > 0 && <span key={b.key} style={{ width: `${h.spend[b.key] / h.total * 100}%`, background: b.color }} />)}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", flexDirection: "column", gap: ".2rem" }}>
+                      {AH_BUCKETS.map(b => (
+                        <div key={b.key} title={b.hint} style={{ display: "flex", alignItems: "center", gap: ".45rem", fontSize: ".8rem", color: h.spend[b.key] ? "var(--dark)" : "#A8A09A" }}>
+                          <span style={{ width: 8, height: 8, borderRadius: 2, background: b.color, flexShrink: 0, opacity: h.spend[b.key] ? 1 : .35 }} />
+                          <span style={{ flex: 1 }}>{b.label}</span><span>{w$(h.spend[b.key])}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: ".5rem", marginTop: ".9rem", paddingTop: ".75rem", borderTop: "1px solid var(--cream2)" }}>
+                      {stat(h.tasks.overdue.toLocaleString(), "overdue", h.tasks.overdue > 0)}{stat(h.tasks.next30.toLocaleString(), "next 30 days")}{stat(h.tasks.completed.toLocaleString(), `done in ${year}`)}{stat(h.tasks.repeating.toLocaleString(), "repeating")}
+                    </div>
+                    <div style={{ marginTop: ".75rem", fontSize: ".78rem", lineHeight: 1.5 }}>
+                      <div style={{ fontWeight: 700, color: "#6E665D", fontSize: ".72rem" }}>Next up</div>
+                      {h.tasks.nextUp.length ? h.tasks.nextUp.map((t, i) => <div key={i} style={{ display: "flex", gap: ".5rem" }}><span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span><span style={{ color: "#8A8178", flexShrink: 0 }}>{shortD(t.date)}</span></div>)
+                        : <div style={{ color: "#A8A09A" }}>Nothing scheduled</div>}
+                    </div>
+                    {(h.warrantiesEnding.length > 0 || h.activeProjects.length > 0) && (
+                      <div style={{ marginTop: ".6rem", fontSize: ".76rem", color: "#4A4440", lineHeight: 1.5 }}>
+                        {h.warrantiesEnding.length > 0 && <div>⏳ {h.warrantiesEnding.length === 1 ? `${h.warrantiesEnding[0].item} warranty ends ${shortD(h.warrantiesEnding[0].date)}` : `${h.warrantiesEnding.length} warranties end in the next 60 days`}</div>}
+                        {h.activeProjects.length > 0 && <div>🔨 In progress: {h.activeProjects.join(", ")}</div>}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div style={{ fontSize: ".72rem", color: "#8A8178", marginTop: ".9rem", lineHeight: 1.5 }}>Fixed costs are the set payments from each home's Fixed costs list. Maintenance is completed tasks and service visits; repairs and other is everything else logged in Money outside a project. A repeating schedule counts once.</div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── YEAR IN REVIEW ───────────────────────────────────────────────────────────
 // A one-year look at the home's spending, service and tasks: the review window, a spreadsheet,
 // a printable page, and share images (story slides and a summary tile) drawn on a canvas.
@@ -22603,49 +22920,8 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   // ── Analytics
   const yr = new Date().getFullYear();
 
-  // Convert service logs to expense-like objects for display
-  const serviceAsExpenses = serviceLogs
-    .filter(s => s.cost > 0)
-    .map(s => {
-      const linkedAsset = warranties.find(a => a.id === s.asset_id);
-      return {
-        id: `svc-${s.id}`,
-        description: s.description,
-        amount: s.cost,
-        date: s.service_date,
-        category: "Maintenance",
-        vendor: s.vendor || "",
-        notes: s.notes || "",
-        _isServiceLog: true,
-        _serviceLogId: s.id,
-        _assetId: s.asset_id || null,
-        _assetName: linkedAsset?.item || null,
-      };
-    });
-
-  // Convert utility bills to expense-like objects too — previously they were
-  // folded into allTotal/thisYrTotalWithService but never appeared in
-  // allExpenseItems, so "All time home spend" counted them while the "All"
-  // category list (and its item count) never listed them at all.
-  const billsAsExpenses = bills.map(b => {
-    const util = utilities.find(x => x.id === b.utility_id);
-    const utype = util?.type || b.type;
-    const tlabel = UTIL_TYPES[utype]?.label || "Utility";
-    return {
-      id: `bill-${b.id}`,
-      description: `${tlabel} bill`,
-      amount: b.amount,
-      date: b.bill_date,
-      category: "Utilities",
-      // Show the provider/account name (e.g. "Duke Energy") when it adds
-      // information beyond the type label already in the title.
-      vendor: util?.name && util.name !== tlabel ? util.name : "",
-      notes: b.notes || "",
-      _isBill: true,
-      _billId: b.id,
-      _utype: utype || "other",
-    };
-  });
+  // Service log costs and utility bills as expense-like rows (shared with the all-homes summary: homeSpendItems)
+  const { serviceAsExpenses, billsAsExpenses } = homeSpendParts({ serviceLogs, bills, utilities, assets: warranties });
 
   // Combine expenses + service log line items + utility bills for display
   const allExpenseItems = [...expenses, ...serviceAsExpenses, ...billsAsExpenses];
@@ -27700,6 +27976,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
           <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:".95rem 1rem",borderBottom:"1px solid var(--cream2)"}}>
             <div style={{display:"flex",alignItems:"center",gap:".55rem"}}><span style={{fontSize:"1.1rem"}}>🏠</span><span style={{fontSize:"1rem",fontWeight:700}}>My properties</span></div>
             <div style={{display:"flex",gap:".5rem",alignItems:"center"}}>
+              {allProfiles.length>1&&<button className="btn btn-sm btn-ghost" onClick={()=>window.dispatchEvent(new CustomEvent("sw:all-homes"))}>Summary</button>}
               {canAddMoreHomes(planData, allProfiles)&&<button className="btn btn-sm btn-primary" onClick={onAddProperty}>+ Add</button>}
               {planData?.plan!=="pro"&&<button onClick={onUpgrade} style={{fontSize:".72rem",fontWeight:700,color:"var(--pine)",background:"none",border:"none",cursor:"pointer",fontFamily:"inherit"}}>Pro — up to 3</button>}
             </div>
@@ -29541,6 +29818,14 @@ function PropertySwitcher({ allProfiles, activePropertyId, onSwitch, onAdd, plan
               {p.id === activePropertyId && <span style={{color:"var(--rust)",fontSize:".75rem",fontWeight:700,flexShrink:0}}>✓</span>}
             </button>
           ))}
+          {allProfiles.length > 1 && (
+            <button data-testid="open-all-homes"
+              onClick={() => { setOpen(false); window.dispatchEvent(new CustomEvent("sw:all-homes")); }}
+              style={{display:"flex",alignItems:"center",gap:8,width:"100%",padding:".7rem 1rem",background:"none",border:"none",borderBottom:"1px solid var(--stone)",cursor:"pointer",fontFamily:"'Hanken Grotesk',sans-serif",fontSize:".83rem",color:"var(--pine)",fontWeight:600,textAlign:"left"}}
+            >
+              <span aria-hidden="true" style={{fontSize:".95rem",lineHeight:1}}>▦</span> All homes summary
+            </button>
+          )}
           {canAdd && (
             <button
               onClick={() => { onAdd(); setOpen(false); }}
@@ -30493,6 +30778,12 @@ export default function App() {
   const [expenses, setExpenses] = useState([]);
   const [profile, setProfile] = useState(null);
   const [allProfiles, setAllProfiles] = useState([]);
+  const [allHomesOpen, setAllHomesOpen] = useState(false);   // v499: all-homes summary
+  useEffect(() => {
+    const open = () => setAllHomesOpen(true);
+    window.addEventListener("sw:all-homes", open);
+    return () => window.removeEventListener("sw:all-homes", open);
+  }, []);
   // v498: every change to the open home (name, photo, details, setup) is copied into the list of homes.
   // Switching homes reads from that list, so without this an edit showed until you switched away and back,
   // then the old name and photo came back until a full reload.
@@ -31423,6 +31714,11 @@ export default function App() {
             onUpgrade={()=>{ setShowExport(false); setShowUpgrade(true); }}
             onClose={()=>setShowExport(false)}
           />
+        )}
+        {allHomesOpen && allProfiles.length > 1 && (
+          <AllHomesSummary homes={allProfiles} activeId={activePropertyId} toast={toast}
+            onClose={() => setAllHomesOpen(false)}
+            onOpenHome={(id) => { setAllHomesOpen(false); if (id !== activePropertyId) switchProperty(id); }} />
         )}
         {showAddProperty && (
           <AddPropertyModal
