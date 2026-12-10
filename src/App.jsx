@@ -7443,6 +7443,140 @@ const ACCT_SECTIONS = [
   { id:"data",    label:"Data & privacy",   ico:"🔒" },
 ];
 
+// ─── RECENTLY DELETED ─────────────────────────────────────────────────────────
+// Deleting a record keeps a copy in deleted_items for 30 days (a database trigger does this, whoever deletes and however).
+// The owner of a home can see and restore anything deleted from it; a teammate sees what they deleted themselves.
+// A whole home is held together with everything in it and comes back in one step. Row security decides who sees what.
+const HELD_KIND = { tasks: "Task", warranties: "Item", asset_service_log: "Service entry", expenses: "Expense", projects: "Project", fixed_costs: "Fixed cost", tax_bills: "Tax bill", utilities: "Utility", utility_bills: "Utility bill", home_documents: "Document", property_locations: "Room or area", contractors: "Contact", profiles: "Home" };
+const HELD_NAME_KEYS = ["title", "item", "description", "name", "vendor", "label", "provider"];
+function heldItemName(it) {
+  const d = (it && it.data) || {};
+  if (it?.table_name === "profiles") return homeShortName(d);
+  if (it?.table_name === "tax_bills" && d.tax_year) return `${d.tax_year} property tax`;
+  for (const k of HELD_NAME_KEYS) { const v = d[k]; if (typeof v === "string" && v.trim()) return v.trim().slice(0, 80); }
+  return HELD_KIND[it?.table_name] || "Item";
+}
+const HELD_RESTORE_ERRORS = {
+  needs_support: "This home had a paid plan, so we restore it for you. Email hello@trysteadwell.app and we'll do it.",
+  owner_only: "Only the owner of the home can restore a whole home.",
+  not_allowed: "You can only restore this while you still have access to the home.",
+  not_found: "This was already restored, or it has been removed for good.",
+  not_signed_in: "Sign in again, then try once more.",
+};
+const HELD_SHOW_FIRST = 20;
+function RecentlyDeletedCard({ session }) {
+  const uid = session?.user?.id;
+  const [items, setItems] = useState(null);          // null while loading
+  const [homeNames, setHomeNames] = useState({});
+  const [busy, setBusy] = useState(null);
+  const [msg, setMsg] = useState(null);              // { tone: "ok" | "bad", text }
+  const [restoredAny, setRestoredAny] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);   // the table is not in this database yet
+  const aliveRef = useRef(true);
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
+
+  const load = async () => {
+    const { data, error } = await supabase.from("deleted_items")
+      .select("id,table_name,row_id,property_id,owner_id,deleted_by,deleted_at,purge_after,data")
+      .is("restored_at", null).order("deleted_at", { ascending: false }).limit(300);
+    if (!aliveRef.current) return;
+    if (error) {
+      if (error.code === "42P01" || error.code === "PGRST205") setUnavailable(true); else setLoadFailed(true);
+      setItems([]); return;
+    }
+    setLoadFailed(false);
+    const list = data || [];
+    setItems(list);
+    const ids = [...new Set(list.filter(i => i.table_name !== "profiles" && i.property_id).map(i => i.property_id))];
+    if (ids.length) {
+      try {
+        const { data: hs } = await supabase.from("profiles").select("id,name,address").in("id", ids);
+        if (aliveRef.current && hs) setHomeNames(Object.fromEntries(hs.map(h => [h.id, homeShortName(h)])));
+      } catch { /* the home name is a nicety */ }
+    }
+  };
+  useEffect(() => { if (uid) load(); /* eslint-disable-next-line */ }, [uid]);
+
+  if (unavailable) return null;
+
+  // Things deleted along with a home are shown under that home, not one by one.
+  const heldHomes = (items || []).filter(i => i.table_name === "profiles");
+  const withHome = (i) => i.table_name !== "profiles" && heldHomes.some(h =>
+    String(h.property_id || h.row_id) === String(i.property_id) && Math.abs(new Date(i.deleted_at) - new Date(h.deleted_at)) <= 5 * 60 * 1000);
+  const shown = (items || []).filter(i => !withHome(i));
+  const visible = showAll ? shown : shown.slice(0, HELD_SHOW_FIRST);
+  const msLeft = (i) => new Date(i.purge_after) - Date.now();
+  const when = (i) => { try { return new Date(i.deleted_at).toLocaleDateString(undefined, { month: "short", day: "numeric" }); } catch { return ""; } };
+
+  const restore = async (it) => {
+    if (busy) return;
+    setBusy(it.id); setMsg(null);
+    try {
+      const { data, error } = await supabase.rpc("sw_restore_deleted", { p_id: it.id });
+      if (!aliveRef.current) return;
+      if (error) {
+        const code = Object.keys(HELD_RESTORE_ERRORS).find(k => String(error.message || "").includes(k));
+        setMsg({ tone: "bad", text: code ? HELD_RESTORE_ERRORS[code] : "Couldn't restore this. Check your connection and try again, or email hello@trysteadwell.app." });
+        return;
+      }
+      const ok = Number(data?.restored) || 0, there = Number(data?.already_there) || 0;
+      const failed = Array.isArray(data?.failed) ? data.failed : [];
+      const detached = Array.isArray(data?.detached) ? data.detached : [];
+      if (!ok && !there) {
+        const homeGone = failed.some(f => /foreign key|violates/i.test(String(f?.error || "")));
+        setMsg({ tone: "bad", text: homeGone ? "Couldn't restore this because the home it belonged to was deleted. Restore the home first." : "Couldn't restore this. Try again, or email hello@trysteadwell.app." });
+        return;
+      }
+      const name = heldItemName(it);
+      let text = it.table_name === "profiles"
+        ? `Restored “${name}”${ok > 1 ? ` and ${ok - 1} ${ok - 1 === 1 ? "thing" : "things"} in it` : ""}.`
+        : (ok ? `Restored “${name}”.` : `“${name}” was already back, so nothing changed.`);
+      if (detached.length) text += ` ${detached.length === 1 ? "One link" : detached.length + " links"} to something that no longer exists ${detached.length === 1 ? "was" : "were"} left off.`;
+      if (failed.length) text += ` ${failed.length} ${failed.length === 1 ? "item" : "items"} could not be restored.`;
+      setMsg({ tone: failed.length ? "bad" : "ok", text });
+      setRestoredAny(true);
+      await load();
+    } catch {
+      if (aliveRef.current) setMsg({ tone: "bad", text: "Couldn't restore this. Check your connection and try again." });
+    } finally { if (aliveRef.current) setBusy(null); }
+  };
+
+  return (
+    <AcctCard title="Recently deleted" sub="Anything deleted from your homes is kept for 30 days. Restore it here before it's removed for good.">
+      {msg && (
+        <div className={"acct-pill " + (msg.tone === "ok" ? "ok" : "bad")} role="status" style={{ whiteSpace: "normal", borderRadius: 10, padding: "8px 12px", marginBottom: ".6rem", display: "block", lineHeight: 1.4 }}>
+          {msg.text}
+          {restoredAny && msg.tone === "ok" && <> <button className="btn btn-primary btn-sm" style={{ marginLeft: ".5rem" }} onClick={() => window.location.reload()}>Refresh to see it</button></>}
+        </div>
+      )}
+      {items === null && <div className="acct-hint">Loading…</div>}
+      {items !== null && loadFailed && <div className="acct-hint">Couldn't load your recently deleted items. Close this and try again in a moment.</div>}
+      {items !== null && !loadFailed && !shown.length && <div className="acct-hint">Nothing deleted recently. When you delete something, it will wait here for 30 days.</div>}
+      {visible.map(it => {
+        const by = it.deleted_by === uid ? "you" : it.deleted_by ? "a teammate" : "";
+        const home = it.table_name !== "profiles" ? homeNames[it.property_id] : "";
+        const left = Math.max(1, Math.ceil(msLeft(it) / 86400000));
+        const lastDay = msLeft(it) <= 86400000;
+        return (
+          <div key={it.id} className="acct-row acct-rowline" style={{ alignItems: "center" }}>
+            <div className="acct-wrap" style={{ flex: 1 }}>
+              <div className="acct-val">{heldItemName(it)}</div>
+              <div className="acct-hint" style={{ marginTop: 1 }}>
+                {(HELD_KIND[it.table_name] || "Item") + (home ? " in " + home : "")} · deleted {when(it)}{by ? " by " + by : ""} · {lastDay ? "last day" : left + " days left"}
+              </div>
+            </div>
+            <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => restore(it)}>{busy === it.id ? "Restoring…" : "Restore"}</button>
+          </div>
+        );
+      })}
+      {shown.length > HELD_SHOW_FIRST && !showAll && (
+        <div style={{ marginTop: ".5rem" }}><button className="btn btn-ghost btn-sm" onClick={() => setShowAll(true)}>Show all {shown.length}</button></div>
+      )}
+    </AcctCard>
+  );
+}
 function AccountModal({ session, profile, setProfile, planData, toast, onClose, onUpgradeFlow, onCheckout, checkoutLoading, onSignOut, onExport, onFeedback, initialTab }) {
   const catCtx = useContext(CustomCatsContext);
   const [acctTab, setAcctTab] = useState(initialTab || "profile");
@@ -7909,6 +8043,7 @@ function AccountModal({ session, profile, setProfile, planData, toast, onClose, 
                 </div>
               )}
             </AcctCard>
+            <RecentlyDeletedCard session={session}/>
             <AcctCard title="Privacy choices">
               <AcctToggleRow on={insightsOptIn} busy={savingInsights} onClick={toggleInsights}
                 title="Contractor Insights Program" desc="Share anonymized, aggregated trends with local contractor partners. Your name, address and records are never included. Off by default."/>
@@ -16403,7 +16538,6 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     if (scope === "later" && sel?.series_id) {
       // Delete this and every later open date of a fixed schedule, and mark the schedule as ended so it does not refill.
       const isGone = (x) => x.series_id === sel.series_id && String(x.due_date) >= String(sel.due_date) && x.status !== "Completed";
-      const filesGone = tasks.filter(isGone).flatMap(x => taskFileList(x)).map(x => x.url);
       const { error: dErr } = await supabase.from("tasks").delete().eq("series_id", sel.series_id).eq("property_id", propertyId).gte("due_date", sel.due_date).neq("status", "Completed");
       if (!dErr) {
         // Ending the schedule is what stops it refilling, so try twice and say so if it still didn't save.
@@ -16413,14 +16547,13 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         setTasks(tasks.filter(x => !isGone(x)).map(x => x.series_id === sel.series_id ? { ...x, series_months: 0 } : x));
         if (endErr) toast("Those tasks were deleted, but the schedule couldn't be ended, so they may come back the next time you open Steadwell. If they do, delete them again.","error");
         else toast("This and all later tasks deleted","error");
-        removeStoredFiles(filesGone);
+        // The file stays with the held record for 30 days (Recently deleted); the daily cleanup removes it afterwards.
       } else toast("Couldn't delete the schedule","error");
       setConfirm(null);
       return;
     }
-    const goneFiles = taskFileList(tasks.find(t=>t.id===confirm)).map(x => x.url);
     const {error} = await supabase.from("tasks").delete().eq("id",confirm).eq("property_id",propertyId);
-    if(!error) { setTasks(tasks.filter(t=>t.id!==confirm)); toast("Task deleted","error"); removeStoredFiles(goneFiles); }
+    if(!error) { setTasks(tasks.filter(t=>t.id!==confirm)); toast("Task deleted","error"); }   // its files stay for 30 days with the held task
     else toast("Couldn't delete the task. Check your connection and try again.","error");
     setConfirm(null);
   };
@@ -18166,13 +18299,9 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   // Hard delete — only reachable after user explicitly declines the retire offer
   const confirmDel = async () => {
     const id = retireConfirm || confirm;
-    const gonePath = storagePathFromUrl(assets.find(a => a.id === id)?.asset_photo_url);
-    const goneLogFiles = (serviceLogs || []).filter(l => l.asset_id === id).flatMap(l => taskFileList(l)).map(x => x.url);
     const { error } = await supabase.from("warranties").delete().eq("id", id);
     if (!error) {
-      // free the storage the item photo was using
-      if (gonePath) supabase.storage.from("expense-files").remove([gonePath]).then(notifyStorageChanged, () => {});
-      removeStoredFiles(goneLogFiles);   // photos and files on its service entries go with them
+      // The file stays with the held record for 30 days (Recently deleted); the daily cleanup removes it afterwards. That covers the item photo and the files on its service entries.
       setAssets(assets.filter(a => a.id !== id));
       toast("Asset permanently deleted","error");
       setSelectedAsset(null);
@@ -18275,11 +18404,10 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
   const confirmDelService = async () => {
     const gone = serviceLogs.find(s=>s.id===serviceConfirm);
-    const goneFiles = taskFileList(gone).map(x => x.url);
     const {error} = await supabase.from("asset_service_log").delete().eq("id",serviceConfirm).eq("property_id",propertyId);
     if(!error) {
       const rest = serviceLogs.filter(s=>s.id!==serviceConfirm);
-      setServiceLogs(rest); toast("Service log deleted","error"); removeStoredFiles(goneFiles);
+      setServiceLogs(rest); toast("Service log deleted","error");   // its files stay for 30 days with the held entry
       // If the asset's last-serviced date was this entry's date, fall back to the newest remaining entry (or empty).
       const asset = gone && assets.find(a => a.id === gone.asset_id);
       if (asset && asset.last_serviced && String(asset.last_serviced).slice(0,10) === String(gone.service_date).slice(0,10)) {
@@ -22876,12 +23004,10 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   };
 
   const confirmDel = async () => {
-    const gonePath = storagePathFromUrl(expenses.find(e=>e.id===confirm)?.file_url);
     const {error} = await supabase.from("expenses").delete().eq("id",confirm);
     if(!error) {
       setExpenses(expenses.filter(e=>e.id!==confirm)); toast("Expense deleted","error");
-      // free the storage the receipt was using
-      if (gonePath) supabase.storage.from("expense-files").remove([gonePath]).then(notifyStorageChanged, () => {});
+      // The file stays with the held record for 30 days (Recently deleted); the daily cleanup removes it afterwards. That covers the receipt.
     } else toast("Couldn't delete this expense. Check your connection and try again.","error");
     setConfirm(null);
   };
@@ -22915,13 +23041,10 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   };
 
   const confirmDelProject = async () => {
-    const goneProject = projects.find(p=>p.id===projectConfirm);
-    const gonePaths = goneProject ? [...new Set(projectPhotoList(goneProject).map(x => storagePathFromUrl(x.url)).filter(Boolean))] : [];
     const {error} = await supabase.from("projects").delete().eq("id",projectConfirm);
     if(!error) {
       setProjects(projects.filter(p=>p.id!==projectConfirm)); toast("Project deleted","error");
-      // free the storage the project photos were using
-      if (gonePaths.length) supabase.storage.from("expense-files").remove(gonePaths).then(notifyStorageChanged, () => {});
+      // The file stays with the held record for 30 days (Recently deleted); the daily cleanup removes it afterwards. That covers the project photos.
     } else toast("Couldn't delete this project. Check your connection and try again.","error");
     setProjectConfirm(null);
   };
@@ -24351,9 +24474,7 @@ function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, p
       return;
     }
     setDocuments(prev => prev.filter(d=>d.id!==doc?.id));
-    const path = doc?.file_url ? storagePathFromUrl(doc.file_url) : null;
-    if (path) { try { await supabase.storage.from("expense-files").remove([path]); } catch { /* best effort */ } }
-    notifyStorageChanged();
+    // The file stays with the held record for 30 days (Recently deleted); the daily cleanup removes it afterwards.
     toast?.("Document deleted","error");
   };
 
@@ -36281,7 +36402,7 @@ function InspectionImportModal({ userId, propertyId, warranties, setWarranties, 
     if (done.doc) {
       const { error } = await supabase.from("home_documents").delete().eq("id", done.doc.id).eq("user_id", userId);
       if (error) failed = true;
-      else { if (done.docPath) await supabase.storage.from("expense-files").remove([done.docPath]); notifyStorageChanged(); onImported && onImported(); }
+      else { onImported && onImported(); }   // the report file stays for 30 days with the held document
     }
     if (!aliveRef.current) return;
     if (failed) { toast("Some of the import could not be undone. You can remove those items yourself.", "error"); setUndoing(false); return; }
