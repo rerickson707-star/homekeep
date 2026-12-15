@@ -1,4 +1,4 @@
-// Steadwell v508 — 2026-12-14
+// Steadwell v509 — 2026-12-14
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -3674,7 +3674,8 @@ button.ad-row:hover,a.ad-row:hover{background:var(--cream)}
 @media(prefers-reduced-motion:reduce){.ut-chev{transition:none}}
 
 /* ── Fixed costs v355 ── */
-@media(max-width:420px){.money-sub>button{font-size:.76rem!important;padding-left:0!important;padding-right:0!important;min-width:0;white-space:nowrap}.money-sub>button span{margin-left:3px!important;padding:1px 5px!important}}
+@media(max-width:520px){.money-sub>button{font-size:.76rem!important;padding-left:0!important;padding-right:0!important;min-width:0;white-space:nowrap}.money-sub>button span{margin-left:3px!important;padding:1px 5px!important}}
+  @media(max-width:389px){.money-sub>button span{display:none}}
 .fc-cols{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-items:start}
 .fc-cols>*{min-width:0}
 @media(min-width:1024px){.fc-cols{grid-template-columns:minmax(0,1fr) 20rem}}
@@ -22903,6 +22904,14 @@ function YearShareModal({ summary: s, onBack, onClose, toast }) {
   );
 }
 
+function LineListIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, verticalAlign: "middle" }}>
+      <path d="M9 6h11M9 12h11M9 18h11" /><path d="M4 6h.01M4 12h.01M4 18h.01" />
+    </svg>
+  );
+}
+
 // ─── PROJECT LIST ────────────────────────────────────────────────────────────
 // A running list per home of things to do later: name, details, target month. Not a task or a project yet.
 // Rows live in project_list_items. Turning one into a task or project marks it moved, so it leaves the list.
@@ -22947,9 +22956,8 @@ function useProjectList(propertyId, visible) {
   return { items, setItems, status, moveOff, reload: () => setTick(t => t + 1) };
 }
 
-function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTask }) {
+function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTask, addNow, onAddOpened }) {
   const { items, setItems, status, reload } = list;
-  const [quick, setQuick] = useState("");
   const [edit, setEdit] = useState(null);         // item being added or edited
   const [task, setTask] = useState(null);         // item being turned into a task
   const [removeId, setRemoveId] = useState(null);
@@ -22962,11 +22970,8 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
     setItems(prev => [...prev, data[0]]);
     return true;
   };
-  const addQuick = () => once(async () => {
-    const title = quick.trim();
-    if (!title) return;
-    if (await insert({ title })) setQuick("");
-  });
+  // The "+ Add" button at the top of Money, and "Project list" in the add menu, open the form here.
+  useEffect(() => { if (addNow) { setEdit({}); onAddOpened?.(); } }, [addNow]);
   const saveEdit = () => once(async () => {
     const title = (edit.title || "").trim();
     if (!title) { toast("Add a name", "error"); return; }
@@ -23003,17 +23008,12 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   const btn = { fontSize: ".76rem" };
   return (
     <div style={{ padding: "0 1rem 1.5rem", maxWidth: 760 }}>
-      <div style={{ display: "flex", gap: ".5rem", marginBottom: ".4rem" }}>
-        <input value={quick} maxLength={200} onChange={e => setQuick(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addQuick(); }}
-          placeholder="Add something to the list" aria-label="Add something to the list"
-          style={{ flex: 1, minWidth: 0, padding: ".55rem .85rem", border: "1.5px solid var(--stone)", borderRadius: "var(--r-sm)", fontFamily: "inherit", fontSize: ".86rem", background: "#fff" }} />
-        <button type="button" className="btn btn-primary" onClick={addQuick}>Add</button>
-      </div>
-      <button type="button" onClick={() => { setEdit({ title: quick }); setQuick(""); }} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", fontSize: ".76rem", fontWeight: 700, color: "var(--pine)" }}>Add with details and a target month</button>
+      <div style={{ fontSize: ".8rem", color: "#6E665D", lineHeight: 1.5 }}>Things to do later, with a target month. Turn one into a task or a project when you're ready.</div>
 
       {sorted.length === 0 && (
         <div style={{ padding: "1.75rem .5rem", textAlign: "center", fontSize: ".84rem", color: "#8A8178", lineHeight: 1.6 }}>
-          Keep a running list for this home: things you want done that aren't a task or a project yet. Turn one into either when you're ready.
+          <div>Nothing on this home's list yet.</div>
+          <button type="button" className="btn btn-primary" style={{ marginTop: ".8rem" }} onClick={() => setEdit({})}>Add your first item</button>
         </div>
       )}
 
@@ -23075,11 +23075,19 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, setTasks, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, setTasks, pendingList=false, onClearPendingList, onViewChange, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
-  const [projPane, setProjPane] = useState("projects");   // "projects" or "list"
-  const plist = useProjectList(propertyId, view === "projects");
+  useEffect(() => { onViewChange?.(view); }, [view]);
+  // From "Project list" in the side menu.
+  useEffect(() => {
+    if (!pendingList) return;
+    setView("list");
+    setSelectedProject(null);
+    onClearPendingList?.();
+  }, [pendingList]);
+  const [listAdd, setListAdd] = useState(false);
+  const plist = useProjectList(propertyId, view === "list");
   const [modal, setModal] = useState(false);
   const [editData, setEditData, clearExpenseDraft] = useFormDraft("expense_form", {});
   const [editId, setEditId] = useState(null);
@@ -23574,7 +23582,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       {/* ── Page header — add button changes per view ── */}
       <div className="money-hdr" style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:".85rem 1rem .5rem"}}>
         <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.9rem",fontWeight:500,letterSpacing:"-.5px"}}>Money</span>
-        <button className="btn btn-primary" onClick={()=>setAddSheet(true)} style={{display:view==="projects"&&selectedProject?"none":""}}>
+        <button className="btn btn-primary" onClick={()=>view==="list" ? setListAdd(true) : setAddSheet(true)} style={{display:view==="projects"&&selectedProject?"none":""}}>
           + Add
         </button>
       </div>
@@ -23584,11 +23592,12 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         {[
           {id:"expenses",  label:"Expenses"},
           {id:"projects",  label:"Projects",  count:projects.length},
+          ...(plist.status !== "off" ? [{id:"list", label:"Project list", count:plist.items.length}] : []),
           {id:"utilities", label:"Utilities", count:utilities.length},
           {id:"fixed",     label:"Fixed costs"},
         ].map(t=>(
           <button key={t.id} onClick={()=>{setView(t.id);if(t.id!=="projects")setSelectedProject(null);}} style={{
-            flex:1,padding:".75rem 0",border:"none",background:"none",
+            flex:"1 1 auto",padding:".75rem 0",border:"none",background:"none",
             fontFamily:"'Hanken Grotesk',sans-serif",fontSize:".88rem",fontWeight:600,
             color:view===t.id?"var(--dark)":"#6E665D",cursor:"pointer",
             borderBottom:view===t.id?"2.5px solid var(--pine)":"2.5px solid transparent",
@@ -23786,16 +23795,10 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       {/* ══════════════════════════════════════════════════════════════
           PROJECTS VIEW — list + detail
       ══════════════════════════════════════════════════════════════ */}
-      {view==="projects" && !selectedProject && plist.status !== "off" && (
-        <div className="toolbar" style={{margin:"0 1rem .9rem"}} role="group" aria-label="Projects or project list">
-          <button type="button" className={`chip ${projPane==="projects"?"on":""}`} aria-pressed={projPane==="projects"} onClick={()=>setProjPane("projects")}>Projects</button>
-          <button type="button" className={`chip ${projPane==="list"?"on":""}`} aria-pressed={projPane==="list"} onClick={()=>setProjPane("list")}>Project list{plist.items.length ? ` ${plist.items.length}` : ""}</button>
-        </div>
+      {view==="list" && (
+        <ProjectList list={plist} userId={userId} propertyId={propertyId} toast={toast} onMakeProject={makeProjectFromItem} onMakeTask={makeTaskFromItem} addNow={listAdd} onAddOpened={()=>setListAdd(false)}/>
       )}
-      {view==="projects" && !selectedProject && projPane==="list" && plist.status !== "off" && (
-        <ProjectList list={plist} userId={userId} propertyId={propertyId} toast={toast} onMakeProject={makeProjectFromItem} onMakeTask={makeTaskFromItem}/>
-      )}
-      {view==="projects" && (selectedProject || projPane==="projects" || plist.status === "off") && (
+      {view==="projects" && (
         <div>
           {/* ── PROJECT DETAIL VIEW ── */}
           {selectedProject && (()=>{
@@ -24330,6 +24333,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                 { icon:"🏠", label:"Fixed cost",     sub:"Loan, insurance, HOA or a service", action:()=>{setAddSheet(false);setView("fixed");setFcPending("cost");} },
                 { icon:"🏛️", label:"Property tax bill", sub:"Upload or enter your tax bill",   action:()=>{setAddSheet(false);setView("fixed");setFcPending("tax");} },
                 { icon:"🏗️", label:"New project",    sub:"Track a renovation or improvement", action:()=>{setAddSheet(false);openNewProject();} },
+                ...(plist.status !== "off" ? [{ icon:<LineListIcon size={26}/>, label:"Project list", sub:"Something to do later", action:()=>{setAddSheet(false);setView("list");setListAdd(true);} }] : []),
                 { icon:"🔨", label:"Project expense", sub:"Link a cost to an existing project", action:()=>{
                   setAddSheet(false);
                   if(projects.length===0){openNewProject();}
@@ -31188,6 +31192,8 @@ export default function App() {
   const [pendingSelectedAsset, setPendingSelectedAsset] = useState(null);
   const [pendingSelectedExpense, setPendingSelectedExpense] = useState(null);
   const [pendingNewProject, setPendingNewProject] = useState(null);
+  const [pendingList, setPendingList] = useState(false);
+  const [moneyView, setMoneyView] = useState("expenses");
   const [pendingSelectedTask, setPendingSelectedTask] = useState(null);
   const [assetsResetSignal, setAssetsResetSignal] = useState(0);
   const [showWarrantyModule, setShowWarrantyModule] = useState(false);
@@ -32011,7 +32017,7 @@ export default function App() {
              wizard), and stays visible over Contractors like bottom-nav does. ── */}
         <nav className="sidebar" aria-label="Primary" style={showSetup ? {display:"none"} : {}}>
           {TABS.map(t=>(
-            <button key={t.id} className={`sbar-btn ${(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id)?"active":""}`} onClick={()=>{ const wasOverlay = showContractors||showDocs||showWarrantyModule; setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); window.dispatchEvent(new CustomEvent("sw:tab-reselect",{detail:t.id})); if(t.id==="warranties") setAssetsResetSignal(s=>s+1); if(!wasOverlay&&tab===t.id){ /* already here: the reset above backs out to the list */ } else setTab(t.id); }} aria-current={(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id)?"page":undefined}>
+            <button key={t.id} className={`sbar-btn ${(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id&&!(t.id==="expenses"&&moneyView==="list"))?"active":""}`} onClick={()=>{ const wasOverlay = showContractors||showDocs||showWarrantyModule; setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); window.dispatchEvent(new CustomEvent("sw:tab-reselect",{detail:t.id})); if(t.id==="warranties") setAssetsResetSignal(s=>s+1); if(!wasOverlay&&tab===t.id){ /* already here: the reset above backs out to the list */ } else setTab(t.id); }} aria-current={(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id)?"page":undefined}>
               <span className="sbar-icon" aria-hidden="true">{t.icon}</span>
               <span>{t.label}</span>
               {t.badge>0 && <span className="sbar-badge">{t.badge}</span>}
@@ -32019,6 +32025,12 @@ export default function App() {
           ))}
           <div className="sbar-divider"/>
           <div className="sbar-label" aria-hidden="true">Records</div>
+          {canSeeMoney && (
+            <button className={`sbar-btn ${(!showContractors&&!showDocs&&!showWarrantyModule&&tab==="expenses"&&moneyView==="list")?"active":""}`} onClick={()=>{ setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); setTab("expenses"); setPendingList(true); }}>
+              <span className="sbar-icon" aria-hidden="true"><LineListIcon/></span>
+              <span>Project list</span>
+            </button>
+          )}
           <button className={`sbar-btn ${showWarrantyModule?"active":""}`} onClick={()=>{ window.dispatchEvent(new CustomEvent("sw:tab-reselect",{detail:"profile"})); setShowContractors(false); setShowDocs(false); setShowWarrantyModule(true); }} aria-current={showWarrantyModule?"page":undefined}>
             <span className="sbar-icon" aria-hidden="true">🔖</span>
             <span>Warranties</span>
@@ -32134,7 +32146,7 @@ export default function App() {
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} setTasks={setTasks} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingList={pendingList} onClearPendingList={()=>setPendingList(false)} onViewChange={setMoneyView} setTasks={setTasks} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
