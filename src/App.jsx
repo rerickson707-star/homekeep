@@ -1,4 +1,4 @@
-// Steadwell v506 — 2026-12-14
+// Steadwell v507 — 2026-12-14
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -8396,7 +8396,7 @@ function AssetPicker({ assetId, assetName, onChange, assets=[] }) {
   );
 }
 // Photos and PDFs on a task: take a photo or choose files, several at a time. Nothing is attached to the task until it is saved.
-function TaskFilesEditor({ data, onChange, userId, planData, noun = "task", prefix = "task" }) {
+function TaskFilesEditor({ data, onChange, userId, planData, noun = "task", prefix = "task", hint = "" }) {
   const dataRef = useRef(data);
   dataRef.current = data;
   const sessionAdded = useRef(new Set());
@@ -8462,6 +8462,7 @@ function TaskFilesEditor({ data, onChange, userId, planData, noun = "task", pref
   return (
     <div className="field s2">
       <label>Photos and files <span style={{fontWeight:400,color:"#8A8178"}}>(optional)</span></label>
+      {hint && <div style={{ fontSize: ".76rem", color: "#8A8178", marginBottom: ".5rem" }}>{hint}</div>}
       {list.length > 0 && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(88px,1fr))", gap: ".5rem", marginBottom: ".6rem" }}>
           {list.map((it, idx) => (
@@ -16046,6 +16047,17 @@ async function saveTaskFiles(taskId, propertyId, data, originalList, table = "ta
   if (same && !removed.length) return { ok: true, saved: false, list };
   const { error } = await supabase.from(table).update({ attachments: list.length ? list : null }).eq("id", taskId).eq("property_id", propertyId);
   if (error) { removeStoredFiles(data?._addedFiles); return { ok: false, saved: false, list }; }
+  removeStoredFiles(removed);
+  return { ok: true, saved: true, list };
+}
+// Contractors keep files the same way in contractors.attachments. Their rows belong to an account, not a property.
+async function saveContractorFiles(contractorId, ownerId, data, originalList) {
+  const list = taskFileList(data);
+  const removed = data?._removedFiles || [];
+  const same = JSON.stringify((originalList || []).map(x => x.url)) === JSON.stringify(list.map(x => x.url));
+  if (same && !removed.length) return { ok: true, saved: false, list };
+  const { data: rows, error } = await supabase.from("contractors").update({ attachments: list.length ? list : null }).eq("id", contractorId).eq("user_id", ownerId).select("id");
+  if (error || !rows?.length) { removeStoredFiles(data?._addedFiles); return { ok: false, saved: false, list }; }
   removeStoredFiles(removed);
   return { ok: true, saved: true, list };
 }
@@ -24879,7 +24891,7 @@ const contractorNumbers = (c) => [
 // so a new property is covered automatically. A database without the columns (or an old row) reads as "all".
 const servesHome = (c, homeId) => !c || c.all_properties !== false || (Array.isArray(c.property_ids) && c.property_ids.includes(homeId));
 const homesServed = (c, homes) => c && c.all_properties === false ? homes.filter(h => Array.isArray(c.property_ids) && c.property_ids.includes(h.id)) : homes;
-function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId=null }) {
+function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId=null, userId, planData, canAttach=false }) {
   const f = (k,v) => onChange({...data,[k]:v});
   const extras = Array.isArray(data.extra_phones) ? data.extra_phones : [];
   const setExtra = (i,k,v) => onChange({...data, extra_phones: extras.map((p,j)=>j===i?{...p,[k]:v}:p)});
@@ -24995,6 +25007,34 @@ function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId
         </div>
       </div>
       <div className="field s2"><label>Notes</label><textarea rows={3} value={data.notes||""} onChange={e=>f("notes",e.target.value)} placeholder="What they did, how they work, tips for next time…"/></div>
+      {canAttach && <TaskFilesEditor data={data} onChange={onChange} userId={userId} planData={planData} noun="contractor" prefix="contractor" hint="Insurance certificate, license, quotes or photos of their work."/>}
+    </div>
+  );
+}
+
+// The files kept on one contractor, shown on the contractor's page.
+function ContractorFilesCard({ files, onAdd }) {
+  if (!files.length && !onAdd) return null;
+  return (
+    <div style={{background:"var(--white)",border:"1px solid var(--stone)",borderRadius:"var(--r)",overflow:"hidden",marginBottom:".75rem"}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:".5rem",padding:".7rem 1rem",borderBottom:"1px solid var(--stone)"}}>
+        <span style={{fontFamily:"'Fraunces',serif",fontSize:".9rem",fontWeight:500,color:"var(--dark)"}}>Photos and files</span>
+        {onAdd && <button type="button" className="btn btn-ghost btn-sm" onClick={onAdd} style={{fontSize:".78rem"}}>{files.length ? "Add or remove" : "Add"}</button>}
+      </div>
+      {files.length === 0 ? (
+        <div style={{padding:".85rem 1rem",fontSize:".8rem",color:"#8A8178",lineHeight:1.55}}>Keep their insurance certificate, license or quotes here.</div>
+      ) : files.map((it, i) => (
+        <StoredLink key={it.url} url={it.url} style={{display:"flex",alignItems:"center",gap:".7rem",padding:".6rem 1rem",textDecoration:"none",color:"var(--dark)",borderBottom:i<files.length-1?"1px solid var(--stone)":"none"}}>
+          <span style={{width:40,height:40,flexShrink:0,borderRadius:8,overflow:"hidden",background:"var(--cream2)",display:"flex",alignItems:"center",justifyContent:"center",color:"var(--pine)"}}>
+            {it.kind === "pdf" ? <PaperclipIcon size={18}/> : <SImg src={it.url} alt="" style={{width:"100%",height:"100%",objectFit:"cover",display:"block"}}/>}
+          </span>
+          <span style={{flex:1,minWidth:0}}>
+            <span style={{display:"block",fontSize:".82rem",fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{it.name || (it.kind === "pdf" ? "Document" : "Photo")}</span>
+            <span style={{display:"block",fontSize:".7rem",color:"#8A8178",marginTop:1}}>{it.kind === "pdf" ? "PDF" : "Photo"}{it.size ? ` · ${it.size >= 1048576 ? (it.size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(it.size / 1024)) + " KB"}` : ""}</span>
+          </span>
+          <span aria-hidden="true" style={{color:"#B8AEA3",fontSize:"1.1rem",lineHeight:1,flexShrink:0}}>›</span>
+        </StoredLink>
+      ))}
     </div>
   );
 }
@@ -25235,7 +25275,7 @@ function ContractorSpendDetail({ jobs }) {
     </div>
   );
 }
-function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, tasks=[], warranties=[], expenses=[], toast, onBack, onOpenTask, allProfiles=[], propertyId=null, isShared=false }) {
+function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, tasks=[], warranties=[], expenses=[], toast, onBack, onOpenTask, allProfiles=[], propertyId=null, isShared=false, planData, canSeeFiles=true }) {
   const homeTrades = useMemo(() => tradesFromAssets(warranties), [warranties]);
   const ledger = useMemo(() => buildContractorLedger(contractors, serviceLogs, tasks, expenses, warranties), [contractors, serviceLogs, tasks, expenses, warranties]);
   const [modal, setModal]         = useState(false);
@@ -25254,6 +25294,12 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
 
   const openNew  = ()    => { setEditData({}); setEditId(null); setModal(true); };
   const openEdit = (c)   => { setEditData({...c}); setEditId(c.id); setModal(true); setSelected(null); };
+  // Same form, but stays on the contractor's page.
+  const openFiles = (c)  => { setEditData({...c}); setEditId(c.id); setModal(true); };
+  // Closing without saving removes anything uploaded while the form was open.
+  const closeModal = ()  => { discardUnsavedTaskFiles(editData); setModal(false); };
+  // Only the account owner adds files, so every file sits in the owner's own storage.
+  const canAttach = !isShared;
 
   // This page replaces <main>'s content in place (it isn't a fresh route),
   // so it was inheriting whatever scroll position the previously-open tab
@@ -25305,6 +25351,16 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
       try { new URL(website); } catch { toast("Website doesn't look like a valid link","error"); return; }
     }
     const payload = {...editData, website: website || "", user_id:userId};
+    // Files are written after the contractor, so a database without the column still saves everything else.
+    delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
+    const originalFiles = editId ? (contractors.find(c=>c.id===editId)?.attachments || []) : [];
+    const saveFiles = async (id) => {
+      if (!canAttach) return true;
+      const r = await saveContractorFiles(id, userId, editData, originalFiles);
+      if (r.saved) setContractors(prev => prev.map(c => c.id === id ? { ...c, attachments: r.list.length ? r.list : null } : c));
+      if (!r.ok) toast("Contractor saved, but the files could not be saved. Please try adding them again.","error");
+      return r.ok;
+    };
     // The two phone columns are new. Only send them when this contractor actually uses them (or already
     // has them), so a plain save never depends on them being there.
     const ext = cleanExt(editData.phone_ext);
@@ -25341,6 +25397,8 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
       }
       if (error) { toast("Couldn't save this contractor. Please try again.","error"); return; }
       setContractors(contractors.map(c=>c.id===editId?{...c,...kept,id:editId}:c));
+      setModal(false);
+      if (!(await saveFiles(editId))) return;
       const m = savedMsg(kept, "Contractor updated"); toast(m === "Contractor updated" ? "Contractor updated ✓" : m, m === "Contractor updated" ? undefined : "error");
     } else {
       let data = null, error = true, kept = payload;
@@ -25351,6 +25409,8 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
       }
       if (error || !data) { toast("Couldn't save this contractor. Please try again.","error"); return; }
       setContractors([...contractors,data[0]]);
+      setModal(false);
+      if (!(await saveFiles(data[0].id))) return;
       const m = savedMsg(kept, "Contractor added"); toast(m === "Contractor added" ? "Contractor added ✓" : m, m === "Contractor added" ? undefined : "error");
     }
     setModal(false);
@@ -25447,6 +25507,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
             </div>
             {c.notes&&<div style={{marginTop:".75rem",padding:".65rem .85rem",background:"var(--cream)",borderRadius:"8px",fontSize:".8rem",color:"#5A534B",lineHeight:1.55}}>{c.notes}</div>}
           </div>
+          {canSeeFiles && <ContractorFilesCard files={taskFileList(c)} onAdd={canAttach ? ()=>openFiles(c) : null}/>}
           <ContractorSpendDetail jobs={jobs}/>
           </div>
           {/* Job history */}
@@ -25484,7 +25545,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
           </div>{/* /cr-detail */}
         </div>
         {confirm&&<Confirm message={`Remove ${c.name} from your rolodex? ${HOLD_NOTE}`} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
-        {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={()=>setModal(false)} onSave={save}><ContractorForm data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
+        {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={closeModal} onSave={save}><ContractorForm userId={userId} planData={planData} canAttach={canAttach} data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
       </div>
     );
   }
@@ -25562,6 +25623,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
                   {c.trade&&<span style={{fontWeight:600,color:"var(--pine)"}}>{c.trade}</span>}
                   {c.company&&<span>{c.company}</span>}
                   {jobs.length>0&&<span>{jobs.length} job{jobs.length!==1?"s":""}</span>}
+                  {canSeeFiles&&taskFileList(c).length>0&&<span>{taskFileList(c).length} file{taskFileList(c).length!==1?"s":""}</span>}
                   {multi&&c.all_properties===false&&<span style={{color:"#8A8178"}}>· {homesServed(c,homes).map(homeShortName).join(", ")||"No property"}</span>}
                 </div>
               </div>
@@ -25582,7 +25644,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
         )}
       </div>
 
-      {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={()=>setModal(false)} onSave={save}><ContractorForm data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
+      {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={closeModal} onSave={save}><ContractorForm userId={userId} planData={planData} canAttach={canAttach} data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
       {confirm&&<Confirm message={"Remove this contractor from your rolodex? " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
     </div>
   );
@@ -31853,6 +31915,8 @@ export default function App() {
               allProfiles={allProfiles}
               propertyId={activePropertyId}
               isShared={!!profile?._shared}
+              planData={planData}
+              canSeeFiles={canSeeMoney}
               onOpenTask={(id)=>{ setPendingSelectedTask(id); setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); setTab("tasks"); }}
             />
           ) : dataLoading ? (
