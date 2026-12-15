@@ -1,4 +1,4 @@
-// Steadwell v510 — 2026-12-14
+// Steadwell v511 — 2026-12-14
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -16340,7 +16340,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
   return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote };
 }
 
-function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset }) {
+function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset, pendingListTask=null, onClearPendingListTask, onListTaskSaved, onListTaskClosed }) {
   const zone = getClimateZone(profile);
   const climate = getClimateProfile(zone, profile);
   const month = new Date().getMonth();
@@ -16429,6 +16429,17 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     onClearPendingSelectedTask?.();
   }, [pendingSelectedTask]);
 
+  // "Make it a task" on the project list: the usual New Task form, filled in from the list item.
+  const listSaving = useRef(false);
+  useEffect(() => {
+    if (!pendingListTask) return;
+    listSaving.current = false;
+    setEditData({ ...pendingListTask, ...(people.length>1?{assigned_to:null,assignee_ids:[]}:{}) });
+    setEditId(null);
+    setModal(true);
+    onClearPendingListTask?.();
+  }, [pendingListTask]);
+
   // Close category dropdown on outside click
   useEffect(() => {
     if (!showCatFilter) return;
@@ -16443,7 +16454,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     if (r.ok && r.saved) setTasks(prev => prev.map(t => t.id === taskId ? { ...t, attachments: r.list.length ? r.list : null } : t));
     if (!r.ok) toast("The task was saved, but its photos and files could not be saved yet.", "error");
   };
-  const closeTaskModal = () => { discardUnsavedTaskFiles(editData); setModal(false); };
+  const closeTaskModal = () => { discardUnsavedTaskFiles(editData); setModal(false); if (editData._listItemId) onListTaskClosed?.(); };
 
   const save = async () => {
     if(!editData.title?.trim()) { toast("Please enter a task title","error"); return; }
@@ -16454,6 +16465,8 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       toast("Cost can't be negative","error"); return;
     }
     const cost = editData.cost==="" || editData.cost==null ? null : Number(editData.cost);
+    const fromList = !editId && editData._listItemId;
+    if (fromList) { if (listSaving.current) return; listSaving.current = true; }
     // A weekly task on a fixed schedule (or an existing task switched to one) becomes the first task of a series.
     const seriesNew = seriesFieldsFor(editData);
     const applyLater = !!editData._applyLater && !!editData.series_id;
@@ -16466,6 +16479,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     // Photos and files are saved in a second step after the task (see saveTaskFiles).
     delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
     SERIES_FORM_KEYS.forEach(k => { delete payload[k]; });
+    delete payload._listItemId;   // which project list item this came from; not a task column
     // Only send assigned_to when the form actually carries it, so accounts that
     // have not had the shared-tasks SQL applied yet keep working unchanged.
     if (Array.isArray(editData.assignee_ids)) { payload.assignee_ids = editData.assignee_ids; payload.assigned_to = editData.assignee_ids[0] || null; }
@@ -16549,11 +16563,13 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         const extra = await startSeries(first, used);
         const bad = m.includes(", but") || /could not|not been run/.test(extra);
         toast(used === 0 && !extra ? "Task added ✓" : m + extra, bad ? "error" : undefined);
+        if (fromList) await onListTaskSaved?.(fromList, first.id);
         await saveFilesFor(first.id, editData, []);
       }
       else { toast("Error adding","error"); discardUnsavedTaskFiles(editData); }
     }
     setModal(false);
+    if (fromList) onListTaskClosed?.();
   };
 
   const confirmDel = async (scope) => {
@@ -16952,7 +16968,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
       </div>
       </div>
 
-      {modal && <Modal title={editId?"Edit Task":"New Task"} onClose={closeTaskModal} onSave={save}><TaskForm data={editData} onChange={setEditData} assets={assets} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people} userId={userId}/></Modal>}
+      {modal && <Modal title={editId?"Edit Task":editData._listItemId?"Make it a task":"New Task"} onClose={closeTaskModal} onSave={save}><TaskForm data={editData} onChange={setEditData} assets={assets} planData={planData} onUpgrade={onUpgrade} contractors={contractors} people={people} userId={userId}/></Modal>}
       {confirm && (() => {
         const ct = tasks.find(x => x.id === confirm);
         return (ct?.series_id && ct.status !== "Completed")
@@ -22914,7 +22930,7 @@ function LineListIcon({ size = 18 }) {
 
 // ─── PROJECT LIST ────────────────────────────────────────────────────────────
 // A running list per home of things to do later: name, details, target month. Not a task or a project yet.
-// Rows live in project_list_items. Turning one into a task or project marks it moved, so it leaves the list.
+// Rows live in project_list_items. Turning one into a task or project marks it moved: it leaves the list and stays in the history below it.
 const plistMonth = (d) => d ? new Date(String(d).slice(0, 10) + "T00:00:00").toLocaleDateString("en-US", { month: "long", year: "numeric" }) : "No target date";
 function plistMonthOptions(current) {
   const now = new Date(); const out = [];
@@ -22931,8 +22947,29 @@ function plistDueDate(target) {
 }
 const plistSort = (a, b) => String(a.target_date || "9999").localeCompare(String(b.target_date || "9999")) || String(a.created_at || "").localeCompare(String(b.created_at || ""));
 
-function useProjectList(propertyId, visible) {
-  const [items, setItems] = useState([]);
+// Marks a list item as moved and remembers which task or project it became. A database without moved_id still records the move.
+async function plistMarkMoved(id, to, recordId) {
+  const base = { moved_to: to, moved_at: new Date().toISOString() };
+  const send = (patch) => supabase.from("project_list_items").update(patch).eq("id", id).select("id");
+  let patch = { ...base, moved_id: recordId == null ? null : String(recordId) };
+  let { data, error } = await send(patch);
+  if (error && (error.code === "PGRST204" || error.code === "42703")) { patch = base; ({ data, error } = await send(patch)); }
+  return error || !data?.length ? null : patch;
+}
+const plistTags = (it) => Array.isArray(it?.tags) ? it.tags : [];
+// Adds typed tags (commas separate them), reusing the spelling already used on this home.
+function plistAddTags(tags, typed, known) {
+  let out = tags;
+  String(typed || "").split(",").forEach(raw => {
+    const t = raw.replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!t || out.length >= 10 || out.some(x => x.toLowerCase() === t.toLowerCase())) return;
+    out = [...out, known.find(k => k.toLowerCase() === t.toLowerCase()) || t];
+  });
+  return out;
+}
+
+function useProjectList(propertyId, visible, refresh = 0) {
+  const [rows, setRows] = useState([]);
   const [status, setStatus] = useState("loading");   // loading, ready, error, off (table not set up)
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -22943,44 +22980,52 @@ function useProjectList(propertyId, visible) {
       const missing = error && (error.code === "42P01" || error.code === "PGRST205");
       setStatus(s => missing ? "off" : (s === "ready" ? "ready" : "error"));
     };
-    supabase.from("project_list_items").select("*").eq("property_id", propertyId).is("moved_at", null)
-      .then(({ data, error }) => { if (error) { failed(error); return; } if (alive) { setItems(data || []); setStatus("ready"); } }, failed);
+    supabase.from("project_list_items").select("*").eq("property_id", propertyId)
+      .then(({ data, error }) => { if (error) { failed(error); return; } if (alive) { setRows(data || []); setStatus("ready"); } }, failed);
     return () => { alive = false; };
-  }, [propertyId, visible, tick]);
-  const moveOff = async (id, to) => {
-    const { data, error } = await supabase.from("project_list_items").update({ moved_to: to, moved_at: new Date().toISOString() }).eq("id", id).select("id");
-    if (error || !data?.length) return false;
-    setItems(prev => prev.filter(x => x.id !== id));
+  }, [propertyId, visible, tick, refresh]);
+  const items = rows.filter(x => !x.moved_at);
+  const moved = rows.filter(x => x.moved_at).sort((a, b) => String(b.moved_at).localeCompare(String(a.moved_at)));
+  const moveOff = async (id, to, recordId) => {
+    const patch = await plistMarkMoved(id, to, recordId);
+    if (!patch) return false;
+    setRows(prev => prev.map(x => x.id === id ? { ...x, ...patch } : x));
     return true;
   };
-  return { items, setItems, status, moveOff, reload: () => setTick(t => t + 1) };
+  return { items, moved, rows, setRows, status, moveOff, reload: () => setTick(t => t + 1) };
 }
 
-function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTask, addNow, onAddOpened }) {
-  const { items, setItems, status, reload } = list;
+function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTask, addNow, onAddOpened, tasks = [], projects = [], onOpenTask, onOpenProject }) {
+  const { items, moved, rows, setRows, status, reload } = list;
   const [edit, setEdit] = useState(null);         // item being added or edited
-  const [task, setTask] = useState(null);         // item being turned into a task
+  const [tagText, setTagText] = useState("");
+  const [tagPick, setTagPick] = useState(null);   // tag the list is filtered to
+  const [showMoved, setShowMoved] = useState(true);
   const [removeId, setRemoveId] = useState(null);
   const busy = useRef(false);
   const once = async (fn) => { if (busy.current) return; busy.current = true; try { await fn(); } finally { busy.current = false; } };
 
-  const insert = async (row) => {
-    const { data, error } = await supabase.from("project_list_items").insert([{ ...row, user_id: userId, property_id: propertyId }]).select();
-    if (error || !data?.[0]) { toast("Couldn't save that. Check your connection and try again.", "error"); return false; }
-    setItems(prev => [...prev, data[0]]);
-    return true;
-  };
+  const known = [...new Set(rows.flatMap(plistTags))].sort((a, b) => a.localeCompare(b));
+  const activeTag = known.includes(tagPick) ? tagPick : null;
+  const openEdit = (it) => { setTagText(""); setEdit(it ? { ...it, _hadTags: plistTags(it).length > 0 } : { tags: activeTag ? [activeTag] : [] }); };
   // The "+ Add" button at the top of Money, and "Project list" in the add menu, open the form here.
-  useEffect(() => { if (addNow) { setEdit({}); onAddOpened?.(); } }, [addNow]);
+  useEffect(() => { if (addNow) { openEdit(); onAddOpened?.(); } }, [addNow]);
+
   const saveEdit = () => once(async () => {
     const title = (edit.title || "").trim();
     if (!title) { toast("Add a name", "error"); return; }
+    const tags = plistAddTags(plistTags(edit), tagText, known);   // a tag typed but not yet added still counts
     const row = { title, details: (edit.details || "").trim() || null, target_date: edit.target_date || null };
+    if (tags.length || edit._hadTags) row.tags = tags.length ? tags : null;
     if (edit.id) {
       const { data, error } = await supabase.from("project_list_items").update(row).eq("id", edit.id).select("id");
       if (error || !data?.length) { toast("Couldn't save that. Check your connection and try again.", "error"); return; }
-      setItems(prev => prev.map(x => x.id === edit.id ? { ...x, ...row } : x));
-    } else if (!(await insert(row))) return;
+      setRows(prev => prev.map(x => x.id === edit.id ? { ...x, ...row } : x));
+    } else {
+      const { data, error } = await supabase.from("project_list_items").insert([{ ...row, user_id: userId, property_id: propertyId }]).select();
+      if (error || !data?.[0]) { toast("Couldn't save that. Check your connection and try again.", "error"); return; }
+      setRows(prev => [...prev, data[0]]);
+    }
     setEdit(null);
   });
   const remove = () => once(async () => {
@@ -22988,12 +23033,14 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
     const { data, error } = await supabase.from("project_list_items").delete().eq("id", id).select("id");
     setRemoveId(null);
     if (error || !data?.length) { toast("Couldn't remove that. Check your connection and try again.", "error"); return; }
-    setItems(prev => prev.filter(x => x.id !== id));
+    setRows(prev => prev.filter(x => x.id !== id));
     setEdit(null);
   });
-  const saveTask = () => once(async () => {
-    if (!(task.title || "").trim()) { toast("Add a name", "error"); return; }
-    if (await onMakeTask(task)) setTask(null);
+  const putBack = (it) => once(async () => {
+    const patch = { moved_to: null, moved_at: null, moved_id: null };
+    const { data, error } = await supabase.from("project_list_items").update(patch).eq("id", it.id).select("id");
+    if (error || !data?.length) { toast("Couldn't put that back. Check your connection and try again.", "error"); return; }
+    setRows(prev => prev.map(x => x.id === it.id ? { ...x, ...patch } : x));
   });
 
   if (status === "loading") return <div style={{ padding: "2rem 1rem", textAlign: "center", fontSize: ".82rem", color: "#8A8178" }}>Loading your list…</div>;
@@ -23003,17 +23050,48 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
     </div>
   );
 
-  const sorted = [...items].sort(plistSort);
+  const hasTag = (it) => !activeTag || plistTags(it).includes(activeTag);
+  const sorted = items.filter(hasTag).sort(plistSort);
+  const history = moved.filter(hasTag);
   const thisMonth = localISO().slice(0, 7);
   const btn = { fontSize: ".76rem" };
+  const card = { background: "var(--white)", border: "1px solid var(--stone)", borderRadius: "var(--r-sm)", padding: ".8rem 1rem", marginBottom: ".5rem" };
+  const nameStyle = { fontWeight: 600, fontSize: ".9rem", color: "var(--dark)", overflowWrap: "anywhere" };
+  const detailStyle = { fontSize: ".8rem", color: "#6E665D", marginTop: 3, lineHeight: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere" };
+  const tagRow = (it) => plistTags(it).length > 0 && (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: ".3rem", marginTop: ".45rem" }}>
+      {plistTags(it).map(t => <span key={t} style={{ fontSize: ".68rem", fontWeight: 600, background: "var(--cream2)", color: "#5E574F", padding: "2px 8px", borderRadius: 10, overflowWrap: "anywhere" }}>{t}</span>)}
+    </div>
+  );
+  // What a moved item became, and where that stands now.
+  const became = (it) => {
+    if (it.moved_to === "project") {
+      const p = it.moved_id ? projects.find(x => String(x.id) === it.moved_id) : null;
+      return { kind: "project", word: "Project", record: p, state: p?.status, open: () => onOpenProject(p.id) };
+    }
+    const t = it.moved_id ? tasks.find(x => String(x.id) === it.moved_id) : null;
+    return { kind: "task", word: "Task", record: t, state: t?.status, open: () => onOpenTask(t.id) };
+  };
+  const formTags = edit ? [...new Set([...known, ...plistTags(edit)])].sort((a, b) => a.localeCompare(b)) : [];
+  const toggleTag = (t) => setEdit({ ...edit, tags: plistTags(edit).includes(t) ? plistTags(edit).filter(x => x !== t) : plistAddTags(plistTags(edit), t, known) });
+  const addTyped = () => { if (!tagText.trim()) return; setEdit({ ...edit, tags: plistAddTags(plistTags(edit), tagText, known) }); setTagText(""); };
+
   return (
     <div style={{ padding: "0 1rem 1.5rem", maxWidth: 760 }}>
       <div style={{ fontSize: ".8rem", color: "#6E665D", lineHeight: 1.5 }}>Things to do later, with a target month. Turn one into a task or a project when you're ready.</div>
 
+      {known.length > 0 && (
+        <div className="as-chips" role="group" aria-label="Show one tag" style={{ marginTop: ".75rem" }}>
+          <button type="button" className={"as-chip" + (!activeTag ? " on" : "")} aria-pressed={!activeTag} onClick={() => setTagPick(null)}>All</button>
+          {known.map(t => <button key={t} type="button" className={"as-chip" + (activeTag === t ? " on" : "")} aria-pressed={activeTag === t} style={{ maxWidth: "100%", overflowWrap: "anywhere" }} onClick={() => setTagPick(activeTag === t ? null : t)}>{t}</button>)}
+        </div>
+      )}
+      {activeTag && <div style={{ fontSize: ".78rem", color: "#6E665D", marginTop: ".5rem" }}>{sorted.length} still to do · {history.length} moved to a task or project</div>}
+
       {sorted.length === 0 && (
         <div style={{ padding: "1.75rem .5rem", textAlign: "center", fontSize: ".84rem", color: "#8A8178", lineHeight: 1.6 }}>
-          <div>Nothing on this home's list yet.</div>
-          <button type="button" className="btn btn-primary" style={{ marginTop: ".8rem" }} onClick={() => setEdit({})}>Add your first item</button>
+          <div>{history.length > 0 ? "Nothing waiting. It has all been moved to tasks and projects." : "Nothing on this home's list yet."}</div>
+          {history.length === 0 && <button type="button" className="btn btn-primary" style={{ marginTop: ".8rem" }} onClick={() => openEdit()}>Add your first item</button>}
         </div>
       )}
 
@@ -23028,18 +23106,47 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
                 {plistMonth(it.target_date)}{past ? " · past target" : ""}
               </div>
             )}
-            <div style={{ background: "var(--white)", border: "1px solid var(--stone)", borderRadius: "var(--r-sm)", padding: ".8rem 1rem", marginBottom: ".5rem" }}>
-              <div style={{ fontWeight: 600, fontSize: ".9rem", color: "var(--dark)", overflowWrap: "anywhere" }}>{it.title}</div>
-              {it.details && <div style={{ fontSize: ".8rem", color: "#6E665D", marginTop: 3, lineHeight: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{it.details}</div>}
+            <div style={card}>
+              <div style={nameStyle}>{it.title}</div>
+              {it.details && <div style={detailStyle}>{it.details}</div>}
+              {tagRow(it)}
               <div style={{ display: "flex", flexWrap: "wrap", gap: ".4rem", marginTop: ".65rem" }}>
-                <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => setTask({ ...it, due_date: plistDueDate(it.target_date), priority: "Medium" })}>Make it a task</button>
+                <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => onMakeTask(it)}>Make it a task</button>
                 <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => onMakeProject(it)}>Make it a project</button>
-                <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => setEdit({ ...it })}>Edit</button>
+                <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => openEdit(it)}>Edit</button>
               </div>
             </div>
           </Fragment>
         );
       })}
+
+      {history.length > 0 && (
+        <div style={{ marginTop: "1.6rem" }}>
+          <button type="button" onClick={() => setShowMoved(v => !v)} aria-expanded={showMoved}
+            style={{ background: "none", border: "none", padding: ".3rem 0", cursor: "pointer", fontFamily: "inherit", fontSize: ".72rem", fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase", color: "#8A8178" }}>
+            {showMoved ? "▾" : "▸"} Moved to tasks and projects ({history.length})
+          </button>
+          {showMoved && history.map(it => {
+            const b = became(it);
+            return (
+              <div key={it.id} style={{ ...card, background: "var(--cream)", marginTop: ".4rem", marginBottom: 0 }}>
+                <div style={nameStyle}>{it.title}</div>
+                <div style={{ fontSize: ".76rem", color: "#6E665D", marginTop: 3 }}>
+                  {b.word} · moved {new Date(it.moved_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{b.state ? ` · ${b.state}` : ""}{it.target_date ? ` · target ${plistMonth(it.target_date)}` : ""}
+                </div>
+                {it.details && <div style={{ ...detailStyle, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{it.details}</div>}
+                {tagRow(it)}
+                {it.moved_id && !b.record && <div style={{ fontSize: ".76rem", color: "#B0432B", marginTop: ".4rem" }}>The {b.kind} could not be found. It may have been deleted.</div>}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: ".4rem", marginTop: ".6rem" }}>
+                  {b.record && <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={b.open}>Open {b.kind}</button>}
+                  {it.moved_id && !b.record && <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => putBack(it)}>Put back on list</button>}
+                  <button type="button" className="btn btn-ghost btn-sm" style={btn} onClick={() => openEdit(it)}>Edit</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {edit && (
         <Modal title={edit.id ? "Edit list item" : "Add to project list"} onClose={() => setEdit(null)} onSave={saveEdit}>
@@ -23052,21 +23159,18 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
                 {plistMonthOptions(edit.target_date).map(m => <option key={m} value={m}>{plistMonth(m)}</option>)}
               </select>
             </div>
-            {edit.id && <div className="field s2"><button type="button" className="btn btn-ghost btn-sm" onClick={() => setRemoveId(edit.id)} style={{ color: "var(--red)", alignSelf: "flex-start" }}>Remove from list</button></div>}
-          </div>
-        </Modal>
-      )}
-      {task && (
-        <Modal title="Make it a task" onClose={() => setTask(null)} onSave={saveTask}>
-          <div className="fg">
-            <div className="field s2"><label>Task name *</label><input value={task.title || ""} onChange={e => setTask({ ...task, title: e.target.value })} /></div>
-            <div className="field s2"><label>Due date</label><input type="date" value={task.due_date || ""} onChange={e => setTask({ ...task, due_date: e.target.value })} /></div>
-            <div className="field s2"><label>Priority</label>
-              <select value={task.priority} onChange={e => setTask({ ...task, priority: e.target.value })}>
-                {["Low", "Medium", "High", "Urgent"].map(p => <option key={p}>{p}</option>)}
-              </select>
+            <div className="field s2"><label htmlFor="pl-tag">Tags <span style={{ fontWeight: 400, color: "#8A8178" }}>(optional)</span></label>
+              {formTags.length > 0 && (
+                <div className="as-chips" role="group" aria-label="Tags" style={{ marginBottom: ".5rem" }}>
+                  {formTags.map(t => { const on = plistTags(edit).includes(t); return <button key={t} type="button" role="checkbox" aria-checked={on} className={"as-chip" + (on ? " on" : "")} style={{ maxWidth: "100%", overflowWrap: "anywhere" }} onClick={() => toggleTag(t)}>{on ? "✓ " : ""}{t}</button>; })}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: ".4rem", alignItems: "center" }}>
+                <input id="pl-tag" style={{ flex: 1, minWidth: 0 }} value={tagText} maxLength={80} onChange={e => setTagText(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addTyped(); } }} placeholder="e.g. Spring 2027 goals" />
+                <button type="button" className="btn btn-ghost btn-sm" disabled={!tagText.trim()} style={{ opacity: tagText.trim() ? 1 : .45 }} onClick={addTyped}>Add tag</button>
+              </div>
             </div>
-            <div className="field s2"><label>Notes</label><textarea rows={3} value={task.details || ""} onChange={e => setTask({ ...task, details: e.target.value })} /></div>
+            {edit.id && <div className="field s2"><button type="button" className="btn btn-ghost btn-sm" onClick={() => setRemoveId(edit.id)} style={{ color: "var(--red)", alignSelf: "flex-start" }}>Remove from list</button></div>}
           </div>
         </Modal>
       )}
@@ -23075,11 +23179,11 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, setTasks, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [listAdd, setListAdd] = useState(false);
-  const plist = useProjectList(propertyId, view === "list");
+  const plist = useProjectList(propertyId, view === "list", listRefresh);
   const [modal, setModal] = useState(false);
   const [editData, setEditData, clearExpenseDraft] = useFormDraft("expense_form", {});
   const [editId, setEditId] = useState(null);
@@ -23220,16 +23324,6 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     setProjectEditId(null);
     setProjectModal(true);
   };
-  const makeTaskFromItem = async (item) => {
-    const row = { title: item.title.trim(), due_date: item.due_date || null, status: "Scheduled", priority: item.priority || "Medium", category: "Other", notes: item.details || "", user_id: userId, property_id: propertyId };
-    const { data, error } = await supabase.from("tasks").insert([row]).select();
-    if (error || !data?.[0]) { toast("Couldn't create the task. Check your connection and try again.", "error"); return false; }
-    setTasks && setTasks(prev => [data[0], ...prev]);
-    if (await plist.moveOff(item.id, "task")) toast("Task created ✓");
-    else toast("Task created, but the item is still on your list. Remove it there.", "error");
-    return true;
-  };
-
   const saveProject = async () => {
     if(!projectEditData.name?.trim()) { toast("Project name is required","error"); return; }
     if(projectEditData.start_date && projectEditData.end_date && projectEditData.end_date < projectEditData.start_date) {
@@ -23245,7 +23339,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       if(!error&&data?.[0]) {
         setProjects([...projects,data[0]]);
         const fromList = projectEditData._listItemId;
-        if (fromList && !(await plist.moveOff(fromList, "project"))) toast("Project created, but the item is still on your list. Remove it there.","error");
+        if (fromList && !(await plist.moveOff(fromList, "project", data[0].id))) toast("Project created, but the item is still on your list. Remove it there.","error");
         else toast("Project created ✓");
       }
       else { toast("Error creating — "+(error?.message||"unknown error"),"error"); return; }
@@ -23788,7 +23882,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
           PROJECTS VIEW — list + detail
       ══════════════════════════════════════════════════════════════ */}
       {view==="list" && (
-        <ProjectList list={plist} userId={userId} propertyId={propertyId} toast={toast} onMakeProject={makeProjectFromItem} onMakeTask={makeTaskFromItem} addNow={listAdd} onAddOpened={()=>setListAdd(false)}/>
+        <ProjectList list={plist} userId={userId} propertyId={propertyId} toast={toast} onMakeProject={makeProjectFromItem} onMakeTask={onMakeTaskFromList} addNow={listAdd} onAddOpened={()=>setListAdd(false)} tasks={tasks} projects={projects} onOpenTask={onOpenTask} onOpenProject={(id)=>{setView("projects");setSelectedProject(id);}}/>
       )}
       {view==="projects" && (
         <div>
@@ -31185,6 +31279,8 @@ export default function App() {
   const [pendingSelectedExpense, setPendingSelectedExpense] = useState(null);
   const [pendingNewProject, setPendingNewProject] = useState(null);
   const [pendingSelectedTask, setPendingSelectedTask] = useState(null);
+  const [pendingListTask, setPendingListTask] = useState(null);   // a project list item on its way into the New Task form
+  const [plistVersion, setPlistVersion] = useState(0);            // tells the project list to reload
   const [assetsResetSignal, setAssetsResetSignal] = useState(0);
   const [showWarrantyModule, setShowWarrantyModule] = useState(false);
   const [showUpgrade, setShowUpgrade] = useState(false);
@@ -32128,9 +32224,9 @@ export default function App() {
               <LoadErrorBar what={loadErr} onRetry={retryLoad} busy={loadRetrying}/>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
-              <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
+              <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} pendingListTask={pendingListTask} onClearPendingListTask={()=>setPendingListTask(null)} onListTaskSaved={async (itemId,taskId)=>{ const ok = await plistMarkMoved(itemId,"task",taskId); if(!ok) toast("Task created, but the item is still on your list. Remove it there.","error"); setPlistVersion(v=>v+1); }} onListTaskClosed={()=>setTab("expenses")} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} setTasks={setTasks} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
