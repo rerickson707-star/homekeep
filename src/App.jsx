@@ -1,4 +1,4 @@
-// Steadwell v511 — 2026-12-14
+// Steadwell v512 — 2026-12-14
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -16063,8 +16063,16 @@ async function saveContractorFiles(contractorId, ownerId, data, originalList) {
   return { ok: true, saved: true, list };
 }
 // Fields the task form carries, shaped for saving. Assignment is only sent when the form has it.
+// An empty date field is "", which the database rejects. No due date is saved as null; a task already on a fixed
+// schedule keeps the date it has.
+function fixDueDate(payload, form) {
+  if (!("due_date" in payload) || payload.due_date) return;
+  if (form.series_id) delete payload.due_date;
+  else payload.due_date = null;
+}
 function taskFormPayload(d) {
   const payload = { ...d, ...seriesFieldsFor(d), asset_id: d.asset_id || null, cost: d.cost === "" || d.cost == null ? null : Number(d.cost) };
+  fixDueDate(payload, d);
   SERIES_FORM_KEYS.forEach(k => { delete payload[k]; });
   if (Array.isArray(d.assignee_ids)) { payload.assignee_ids = d.assignee_ids; payload.assigned_to = d.assignee_ids[0] || null; }
   else if ("assigned_to" in d) payload.assigned_to = d.assigned_to || null;
@@ -16480,6 +16488,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
     SERIES_FORM_KEYS.forEach(k => { delete payload[k]; });
     delete payload._listItemId;   // which project list item this came from; not a task column
+    fixDueDate(payload, editData);
     // Only send assigned_to when the form actually carries it, so accounts that
     // have not had the shared-tasks SQL applied yet keep working unchanged.
     if (Array.isArray(editData.assignee_ids)) { payload.assignee_ids = editData.assignee_ids; payload.assigned_to = editData.assignee_ids[0] || null; }
@@ -23314,7 +23323,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
 
   // ── Project CRUD
   const PROJECT_FIELDS = ["name","status","budget","start_date","end_date","description","contractor_name","notes","photo_url","photo_before","photo_progress","photo_after","photos","roi_category","roi_scope","roi_diy","roi_ai_multiplier","roi_ai_review_id","roi_custom"];
-  const pickProject = (d) => Object.fromEntries(PROJECT_FIELDS.filter(f => f in d && d[f] !== undefined).map(f => [f, d[f] ?? null]));
+  const pickProject = (d) => Object.fromEntries(PROJECT_FIELDS.filter(f => f in d && d[f] !== undefined).map(f => [f, (f === "start_date" || f === "end_date") ? (d[f] || null) : (d[f] ?? null)]));
 
   const openNewProject = () => { setProjectEditData({status:"Planning",start_date:localISO()}); setProjectEditId(null); setProjectModal(true); };
   const openEditProject = p => { setProjectEditData({...p}); setProjectEditId(p.id); setProjectModal(true); };
