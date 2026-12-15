@@ -1,4 +1,4 @@
-// Steadwell v509 — 2026-12-14
+// Steadwell v510 — 2026-12-14
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -23075,17 +23075,9 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, setTasks, pendingList=false, onClearPendingList, onViewChange, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, setTasks, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
-  useEffect(() => { onViewChange?.(view); }, [view]);
-  // From "Project list" in the side menu.
-  useEffect(() => {
-    if (!pendingList) return;
-    setView("list");
-    setSelectedProject(null);
-    onClearPendingList?.();
-  }, [pendingList]);
   const [listAdd, setListAdd] = useState(false);
   const plist = useProjectList(propertyId, view === "list");
   const [modal, setModal] = useState(false);
@@ -31192,8 +31184,6 @@ export default function App() {
   const [pendingSelectedAsset, setPendingSelectedAsset] = useState(null);
   const [pendingSelectedExpense, setPendingSelectedExpense] = useState(null);
   const [pendingNewProject, setPendingNewProject] = useState(null);
-  const [pendingList, setPendingList] = useState(false);
-  const [moneyView, setMoneyView] = useState("expenses");
   const [pendingSelectedTask, setPendingSelectedTask] = useState(null);
   const [assetsResetSignal, setAssetsResetSignal] = useState(0);
   const [showWarrantyModule, setShowWarrantyModule] = useState(false);
@@ -32017,7 +32007,7 @@ export default function App() {
              wizard), and stays visible over Contractors like bottom-nav does. ── */}
         <nav className="sidebar" aria-label="Primary" style={showSetup ? {display:"none"} : {}}>
           {TABS.map(t=>(
-            <button key={t.id} className={`sbar-btn ${(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id&&!(t.id==="expenses"&&moneyView==="list"))?"active":""}`} onClick={()=>{ const wasOverlay = showContractors||showDocs||showWarrantyModule; setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); window.dispatchEvent(new CustomEvent("sw:tab-reselect",{detail:t.id})); if(t.id==="warranties") setAssetsResetSignal(s=>s+1); if(!wasOverlay&&tab===t.id){ /* already here: the reset above backs out to the list */ } else setTab(t.id); }} aria-current={(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id)?"page":undefined}>
+            <button key={t.id} className={`sbar-btn ${(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id)?"active":""}`} onClick={()=>{ const wasOverlay = showContractors||showDocs||showWarrantyModule; setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); window.dispatchEvent(new CustomEvent("sw:tab-reselect",{detail:t.id})); if(t.id==="warranties") setAssetsResetSignal(s=>s+1); if(!wasOverlay&&tab===t.id){ /* already here: the reset above backs out to the list */ } else setTab(t.id); }} aria-current={(!showContractors&&!showDocs&&!showWarrantyModule&&tab===t.id)?"page":undefined}>
               <span className="sbar-icon" aria-hidden="true">{t.icon}</span>
               <span>{t.label}</span>
               {t.badge>0 && <span className="sbar-badge">{t.badge}</span>}
@@ -32025,12 +32015,6 @@ export default function App() {
           ))}
           <div className="sbar-divider"/>
           <div className="sbar-label" aria-hidden="true">Records</div>
-          {canSeeMoney && (
-            <button className={`sbar-btn ${(!showContractors&&!showDocs&&!showWarrantyModule&&tab==="expenses"&&moneyView==="list")?"active":""}`} onClick={()=>{ setShowContractors(false); setShowDocs(false); setShowWarrantyModule(false); setTab("expenses"); setPendingList(true); }}>
-              <span className="sbar-icon" aria-hidden="true"><LineListIcon/></span>
-              <span>Project list</span>
-            </button>
-          )}
           <button className={`sbar-btn ${showWarrantyModule?"active":""}`} onClick={()=>{ window.dispatchEvent(new CustomEvent("sw:tab-reselect",{detail:"profile"})); setShowContractors(false); setShowDocs(false); setShowWarrantyModule(true); }} aria-current={showWarrantyModule?"page":undefined}>
             <span className="sbar-icon" aria-hidden="true">🔖</span>
             <span>Warranties</span>
@@ -32146,7 +32130,7 @@ export default function App() {
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} pendingList={pendingList} onClearPendingList={()=>setPendingList(false)} onViewChange={setMoneyView} setTasks={setTasks} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} setTasks={setTasks} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
