@@ -1,4 +1,4 @@
-// Steadwell v473 — 2026-11-29
+// Steadwell v506 — 2026-12-14
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -12787,7 +12787,18 @@ function ProjectForm({ data, onChange, userId, contractors=[], homeValue, planDa
 }
 
 // ─── PHOTO UPLOAD ─────────────────────────────────────────────────────────────
-function PhotoUpload({ userId, currentUrl, onUploaded }) {
+// Every upload gets its own file, named for the home. One shared name per account made the newest photo
+// appear on every home, and removing it from one home removed it from all of them.
+const homePhotoName = (userId, homeId, ext) => `${userId}/home-${homeId || "new"}-${Date.now()}.${ext}`;
+// The file a save has just stopped using, if it is safe to delete: only files named for this one home.
+// Older shared "home-photo" files are never deleted, because other homes may still be showing them.
+const replacedHomePhoto = (userId, homeId, beforeUrl, afterUrl) => {
+  const pathOf = (url) => String(url || "").split("/home-photos/")[1]?.split("?")[0] || "";
+  const before = pathOf(beforeUrl);
+  return homeId && before !== pathOf(afterUrl) && before.startsWith(`${userId}/home-${homeId}-`) ? before : "";
+};
+
+function PhotoUpload({ userId, homeId, currentUrl, onUploaded }) {
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState(currentUrl || null);
@@ -12808,11 +12819,11 @@ function PhotoUpload({ userId, currentUrl, onUploaded }) {
     setPreview(localUrl);
 
     // Upload to Supabase Storage under user's folder
-    const ext = file.name.split(".").pop();
-    const path = `${userId}/home-photo.${ext}`;
+    const ext = file.name.split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+    const path = homePhotoName(userId, homeId, ext);
     const { error: uploadError } = await supabase.storage
       .from("home-photos")
-      .upload(path, file, { upsert: true, contentType: file.type });
+      .upload(path, file, { upsert: false, contentType: file.type });
 
     if (uploadError) {
       setError("Upload failed — " + uploadError.message);
@@ -12823,18 +12834,14 @@ function PhotoUpload({ userId, currentUrl, onUploaded }) {
 
     // Get public URL
     const { data } = supabase.storage.from("home-photos").getPublicUrl(path);
-    const publicUrl = data.publicUrl + "?t=" + Date.now(); // cache bust
+    const publicUrl = data.publicUrl;
     setPreview(publicUrl);
     onUploaded(publicUrl);
     setUploading(false);
   };
 
-  const handleRemove = async () => {
-    const path = `${userId}/home-photo`;
-    // Try common extensions
-    for (const ext of ["jpg","jpeg","png","webp","heic"]) {
-      await supabase.storage.from("home-photos").remove([`${path}.${ext}`]);
-    }
+  // Removing only clears this home's photo. The file is deleted after Save, so Cancel keeps the photo.
+  const handleRemove = () => {
     setPreview(null);
     onUploaded("");
   };
@@ -12920,7 +12927,7 @@ function ProfileForm({ data, onChange, userId, photoPos=40, onPhotoPos, planData
       const resetFields = {
         address: "", type: "", year: "", sqft: "", bedrooms: "", bathrooms: "",
         zestimate: "", rent_zestimate: "", tax_history: "", price_history: "", schools: "",
-        last_sale_price: "", last_sale_date: "", zpid: "", photo_url: "", description: "",
+        last_sale_price: "", last_sale_date: "", zpid: "", photo_url: "", user_photo_url: "", description: "",
         hoa_fee: "", lot_size: "",
         ins_company: "", ins_policy_number: "", ins_agent_name: "", ins_agent_phone: "",
         ins_premium: "", ins_deductible: "", ins_dwelling_coverage: "", ins_personal_property: "",
@@ -12934,7 +12941,7 @@ function ProfileForm({ data, onChange, userId, photoPos=40, onPhotoPos, planData
       onChange({ ...data, ...resetFields });
       toast?.(`Moved! ${activeIds.length} item${activeIds.length!==1?"s":""} archived — your new home is ready to set up.`);
       setShowMovedFlow(false);
-      onMoved?.();
+      onMoved?.(resetFields);
     } catch (err) {
       toast?.("Could not complete the move — try again", "error");
     }
@@ -13205,6 +13212,7 @@ function ProfileForm({ data, onChange, userId, photoPos=40, onPhotoPos, planData
       {/* ── Photo Upload ── */}
       <PhotoUpload
         userId={userId}
+        homeId={data.id}
         currentUrl={data.user_photo_url || ""}
         onUploaded={url => onChange({...data, user_photo_url: url})}
       />
@@ -26927,7 +26935,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
     if (!file.type.startsWith("image/")) { toast("Images only","error"); return; }
     setCheckinUploading(u => ({...u, [taskKey]:true}));
     const ext  = file.name.split(".").pop();
-    const path = `${userId}/checkin-${checkinYear}-${taskKey}.${ext}`;
+    const path = `${userId}/checkin-${profile.id}-${checkinYear}-${taskKey}.${ext}`;   // per home, or homes overwrite each other
     const { error } = await supabase.storage.from("expense-files").upload(path, file, { upsert:true, contentType:file.type });
     if (error) { toast("Upload failed","error"); setCheckinUploading(u=>({...u,[taskKey]:false})); return; }
     const { data: urlData } = supabase.storage.from("expense-files").getPublicUrl(path);
@@ -27027,12 +27035,18 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
     if (profile?.id && priceTouched && String(editData.last_sale_price || "").trim()) {
       try { localStorage.setItem(`sw_sale_manual_${profile.id}`, "1"); } catch {}
     }
+    // Send the photo only if it was changed here, so a window left open elsewhere can't put an old one back.
+    if (profile?.id && editData.user_photo_url === profile.user_photo_url) delete payload.user_photo_url;
     if(profile?.id) {
       // The home's own owner id (a shared home belongs to someone else); the database decides who may change it.
       // An update that changes no row is a failure, not a save.
       const { data: savedRows, error } = await supabase.from("profiles").update(payload).eq("id",profile.id).eq("user_id",profile.user_id || userId).select("id");
       if (!error && Array.isArray(savedRows) && !savedRows.length) { toast("This home's details couldn't be changed from your account. Ask the home's owner to make the change.","error"); return; }
-      if(!error) { setProfile({...editData,...Object.fromEntries(LOOKED_UP_FIELDS.map(k=>[k,payload[k]])),last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓"); }
+      if(!error) {
+        const unused = replacedHomePhoto(userId, profile.id, profile.user_photo_url, editData.user_photo_url);
+        if (unused) supabase.storage.from("home-photos").remove([unused]);
+        setProfile({...editData,...Object.fromEntries(LOOKED_UP_FIELDS.map(k=>[k,payload[k]])),last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓");
+      }
       else toast("Error saving","error");
     } else {
       const {data,error} = await supabase.from("profiles").insert([{...payload,user_id:userId}]).select();
@@ -27259,7 +27273,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
           <p style={{fontSize:".84rem",color:"#A8A09A",margin:".5rem 0 1.2rem",lineHeight:1.6}}>Add your address to auto-fill your home's details — year built, tax history, school ratings, and more</p>
           <button className="btn btn-primary" onClick={openEdit}>Get Started →</button>
         </div>
-        {modal && <Modal title="Edit Home Profile" onClose={()=>setModal(false)} onSave={save}><ProfileForm data={editData} onChange={setEditData} userId={userId} photoPos={photoPos} onPhotoPos={handlePhotoPos} toast={toast} warranties={warranties} onMoved={()=>{setModal(false);setProfile(p=>({...p,...editData}));}}/></Modal>}
+        {modal && <Modal title="Edit Home Profile" onClose={()=>setModal(false)} onSave={save}><ProfileForm data={editData} onChange={setEditData} userId={userId} photoPos={photoPos} onPhotoPos={handlePhotoPos} toast={toast} warranties={warranties} onMoved={reset=>{setModal(false);setProfile(p=>({...p,...reset}));}}/></Modal>}
       </div>
     );
   }
@@ -28281,7 +28295,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
               <button className="modal-close" onClick={()=>setEditModal(false)}>✕</button>
             </div>
             <div className="modal-body">
-              <ProfileForm data={editData} onChange={setEditData} userId={userId} photoPos={photoPos} onPhotoPos={handlePhotoPos} planData={planData} toast={toast} warranties={warranties} onMoved={()=>{setEditModal(false);setProfile(p=>({...p,...editData}));}}/>
+              <ProfileForm data={editData} onChange={setEditData} userId={userId} photoPos={photoPos} onPhotoPos={handlePhotoPos} planData={planData} toast={toast} warranties={warranties} onMoved={reset=>{setEditModal(false);setProfile(p=>({...p,...reset}));}}/>
             </div>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={()=>setEditModal(false)}>Cancel</button>
