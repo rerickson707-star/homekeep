@@ -1,4 +1,4 @@
-// Steadwell v512 — 2026-12-14
+// Steadwell v513 — 2026-12-15
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -3742,6 +3742,7 @@ button.ad-row:hover,a.ad-row:hover{background:var(--cream)}
 .ir-row:last-of-type{border-bottom:none}
 .ir-sev{font-style:normal;display:inline-block;font-size:.68rem;font-weight:700;border:1.5px solid;border-radius:999px;padding:0 7px;margin-right:.45rem;vertical-align:1px;line-height:1.5}
 .ir-keep{margin-top:1.1rem;padding-top:.8rem;border-top:1px solid var(--stone)}
+.fg .field select{min-width:0}
 .auth-invite{margin:0 0 1rem;padding:.7rem .85rem;border-radius:10px;background:#EAF2EE;border:1px solid rgba(35,74,61,.2);color:#234A3D;font-size:.84rem;line-height:1.5}
 .pp-lab{display:block;font-size:.8rem;font-weight:700;color:var(--dark);margin:1rem 0 .3rem}
 .pp-area{width:100%;box-sizing:border-box;min-height:84px;padding:.6rem .75rem;border:1.5px solid var(--stone);border-radius:var(--r-sm);background:var(--white);font:inherit;font-size:.92rem;color:var(--dark);resize:vertical}
@@ -23191,6 +23192,7 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
 function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
+  const [importOpen, setImportOpen] = useState(false);
   const [listAdd, setListAdd] = useState(false);
   const plist = useProjectList(propertyId, view === "list", listRefresh);
   const [modal, setModal] = useState(false);
@@ -23823,6 +23825,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
               <strong>{expenses.length===0?"No expenses yet":"No matching expenses"}</strong>
               <p>{expenses.length===0?"Start tracking your home costs to understand your true investment over time":"Nothing matches these filters"}</p>
               {expenses.length===0&&<button className="btn btn-primary" onClick={openNew}>＋ Log your first expense</button>}
+              {expenses.length===0&&<button className="btn btn-ghost" onClick={()=>setImportOpen(true)}>Import from a spreadsheet</button>}
               {expenses.length>0&&(catF!=="All"||typeF!=="All")&&<button className="btn btn-ghost" onClick={()=>{setCatF("All");setTypeF("All");}}>Clear filters</button>}
             </div>
           ) : (
@@ -23859,6 +23862,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                   </div>
                 );
               })}
+              <p className="fc-quiet" style={{textAlign:"center",margin:"1rem 0 .5rem"}}>Have a spreadsheet of past expenses? <button type="button" className="fc-link" style={{minHeight:0,padding:0}} onClick={()=>setImportOpen(true)}>Import it</button></p>
             </div>
           )}
           </div>
@@ -24429,6 +24433,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                 { icon:"🏛️", label:"Property tax bill", sub:"Upload or enter your tax bill",   action:()=>{setAddSheet(false);setView("fixed");setFcPending("tax");} },
                 { icon:"🏗️", label:"New project",    sub:"Track a renovation or improvement", action:()=>{setAddSheet(false);openNewProject();} },
                 ...(plist.status !== "off" ? [{ icon:<LineListIcon size={26}/>, label:"Project list", sub:"Something to do later", action:()=>{setAddSheet(false);setView("list");setListAdd(true);} }] : []),
+                { icon:<ExpenseImportIcon size={26}/>, label:"Import spreadsheet", sub:"Add many past expenses at once", action:()=>{setAddSheet(false);setImportOpen(true);} },
                 { icon:"🔨", label:"Project expense", sub:"Link a cost to an existing project", action:()=>{
                   setAddSheet(false);
                   if(projects.length===0){openNewProject();}
@@ -24451,6 +24456,9 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         </div>
       )}
 
+      {importOpen && <ExpenseImportModal userId={userId} propertyId={propertyId} expenses={expenses} toast={toast} onClose={()=>setImportOpen(false)}
+        onImported={rows=>{ setExpenses(prev=>[...(prev||[]),...rows]); if(yearSel!=="all" && rows.some(r=>String(r.date||"").slice(0,4)!==String(yr))) pickYear("all"); setView("expenses"); }}
+        onUndone={ids=>setExpenses(prev=>(prev||[]).filter(e=>!ids.includes(e.id)))}/>}
       {modal && <Modal title={editId?"Edit Expense":"Log Expense"} onClose={()=>{setModal(false);clearExpenseDraft();}} onSave={save}><ExpenseForm data={editData} onChange={setEditData} projects={projects} userId={userId} planData={planData} onUpgrade={onUpgrade} contractors={contractors}/></Modal>}
       {confirm && <Confirm message={"This expense will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
       {projectModal && <Modal title={projectEditId?"Edit Project":"New Project"} onClose={()=>setProjectModal(false)} onSave={saveProject}><ProjectForm data={projectEditData} onChange={setProjectEditData} userId={userId} contractors={contractors} homeValue={homeValue} planData={planData} onUpgrade={onUpgrade} propertyAddress={propertyAddress}/></Modal>}
@@ -24461,6 +24469,592 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       {billConfirm && <Confirm message={"This bill will be deleted. " + HOLD_NOTE} onConfirm={confirmDelBill} onCancel={()=>setBillConfirm(null)}/>}
       {lightbox && <Lightbox src={lightbox} onClose={()=>setLightbox(null)}/>}
     </div>
+  );
+}
+
+// EI-LOGIC-START
+// ─── EXPENSE SPREADSHEET IMPORT: reading and checking rows (no screen code here) ───
+const EI_MAX_ROWS = 2000;
+const EI_MAX_BYTES = 5 * 1024 * 1024;
+const EI_FIELDS = [
+  { key: "date", label: "Date", words: ["date", "paid on", "paid date", "date paid", "purchase date", "transaction date", "posted", "posted date", "when", "day"] },
+  { key: "amount", label: "Amount", words: ["amount", "cost", "total", "price", "paid", "spent", "debit", "charge", "payment", "sum"] },
+  { key: "description", label: "Description", words: ["description", "item", "name", "memo", "details", "expense", "what", "title", "service", "purchase"] },
+  { key: "vendor", label: "Vendor or contractor", words: ["vendor", "contractor", "company", "payee", "store", "merchant", "paid to", "supplier", "business", "who"] },
+  { key: "category", label: "Category", words: ["category", "type", "kind", "trade", "class", "group"] },
+  { key: "notes", label: "Notes", words: ["notes", "note", "comments", "comment", "invoice", "reference", "remarks"] },
+];
+const EI_MONTHS = { jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12 };
+const EI_CAT_WORDS = [
+  ["HVAC", /hvac|\bheat|furnace|a\/c|\bac\b|air cond|cooling/i], ["Plumbing", /plumb|water heater|drain|pipe|leak/i], ["Electrical", /electric|wiring|breaker|outlet/i],
+  ["Appliance", /appliance|washer|dryer|dishwasher|refrigerator|fridge|oven|stove/i], ["Roofing", /roof|shingle/i], ["Gutters", /gutter/i],
+  ["Landscaping", /landscap|lawn|mow|garden|mulch|yard|sod/i], ["Irrigation", /irrigat|sprinkler/i], ["Tree Service", /tree|stump/i], ["Pest Control", /pest|termite|exterminat|\bbugs?\b/i],
+  ["Pool & Spa", /pool|spa\b|hot tub/i], ["Painting", /paint/i], ["Flooring", /floor|carpet|tile/i], ["Windows & Doors", /window|door\b|doors\b/i], ["Garage Door", /garage/i],
+  ["Cleaning", /clean|maid|janitor/i], ["Handyman", /handyman|repair|maintenance/i], ["Security", /security|alarm|camera/i], ["Fencing & Gates", /fenc|gate/i],
+  ["Concrete & Driveway", /concrete|driveway|paver/i], ["Fireplace & Chimney", /fireplace|chimney/i], ["Septic & Well", /septic|\bwell\b/i], ["Generator & Solar", /generator|solar/i],
+  ["Car", /\bcar\b|\bauto\b|vehicle|\btires?\b/i], ["Boat", /\bboat\b|marine/i],
+];
+const eiNorm = (s) => String(s == null ? "" : s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+// Text file to rows. Handles quotes, commas inside quotes, tabs or semicolons, and a byte-order mark.
+function eiParseCSV(text) {
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  const sample = text.slice(0, 6000);
+  let delim = ",", best = -1;
+  for (const d of [",", "\t", ";", "|"]) {
+    let n = 0, q = false;
+    for (let i = 0; i < sample.length; i++) {
+      const c = sample[i];
+      if (c === '"') q = !q; else if (!q && (c === "\n" || c === "\r")) { if (n > 0 || i > 0) break; } else if (!q && c === d) n++;
+    }
+    if (n > best) { best = n; delim = d; }
+  }
+  const rows = []; let cells = [], cur = "", q = false, no = 0, i = 0;
+  const endCell = () => { cells.push(cur); cur = ""; };
+  const endRow = () => { endCell(); no++; if (cells.some(c => c.trim() !== "")) rows.push({ no, cells }); cells = []; };
+  while (i < text.length) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c;
+    } else if (c === '"' && cur === "") q = true;
+    else if (c === delim) endCell();
+    else if (c === "\r") { if (text[i + 1] === "\n") i++; endRow(); }
+    else if (c === "\n") endRow();
+    else cur += c;
+    i++;
+  }
+  if (cur !== "" || cells.length) endRow();
+  return rows;
+}
+
+// One sheet of a workbook to rows. Date cells come out as YYYY-MM-DD, numbers stay numbers.
+function eiSheetRows(XLSX, ws) {
+  if (!ws || !ws["!ref"]) return [];
+  const range = XLSX.utils.decode_range(ws["!ref"]);
+  const rows = [];
+  const lastRow = Math.min(range.e.r, range.s.r + EI_MAX_ROWS + 300);
+  const lastCol = Math.min(range.e.c, range.s.c + 39);
+  for (let r = range.s.r; r <= lastRow; r++) {
+    const cells = [];
+    for (let c = range.s.c; c <= lastCol; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })];
+      let v = "";
+      if (cell) {
+        if (cell.t === "n" && cell.z && XLSX.SSF.is_date(cell.z)) {
+          const p = XLSX.SSF.parse_date_code(cell.v);
+          v = p ? `${String(p.y).padStart(4, "0")}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}` : "";
+        } else if (cell.t === "n") v = cell.v;
+        else if (cell.t === "s" || cell.t === "str") v = String(cell.v).trim();
+        else if (cell.t === "b") v = cell.v ? "TRUE" : "FALSE";
+        else if (cell.t === "d" && cell.v instanceof Date) v = `${cell.v.getFullYear()}-${String(cell.v.getMonth() + 1).padStart(2, "0")}-${String(cell.v.getDate()).padStart(2, "0")}`;
+      }
+      cells.push(v);
+    }
+    if (cells.some(x => String(x).trim() !== "")) rows.push({ no: r - range.s.r + 1, cells });
+  }
+  return rows;
+}
+
+const eiRealDate = (y, m, d) => { const t = new Date(Date.UTC(y, m - 1, d)); return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d; };
+const eiIso = (y, m, d) => `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+// "mdy" = month first (US), "dmy" = day first. Returns { iso } or { err }, or null for a blank cell.
+function eiDate(v, order, nowYear) {
+  if (v == null || (typeof v === "string" && v.trim() === "")) return null;
+  const maxYear = (nowYear || new Date().getFullYear()) + 1;
+  let y, m, d;
+  const s = typeof v === "number" ? String(v) : String(v).trim();
+  let a;
+  if (typeof v === "number" || /^\d{5}$/.test(s)) {
+    const n = Number(s);
+    if (n >= 20000 && n <= 70000) { const t = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000); y = t.getUTCFullYear(); m = t.getUTCMonth() + 1; d = t.getUTCDate(); }
+    else return { err: `Can't read the date "${s}"` };
+  } else if ((a = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/))) { y = +a[1]; m = +a[2]; d = +a[3]; }
+  else if ((a = s.match(/^(\d{4})(\d{2})(\d{2})$/))) { y = +a[1]; m = +a[2]; d = +a[3]; }
+  else if ((a = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?:[\s,].*)?$/))) {
+    y = +a[3]; if (a[3].length === 2) y = y < 70 ? 2000 + y : 1900 + y;
+    if (order === "dmy") { d = +a[1]; m = +a[2]; } else { m = +a[1]; d = +a[2]; }
+  } else if ((a = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{2}|\d{4})$/)) && EI_MONTHS[a[2].toLowerCase()]) {
+    d = +a[1]; m = EI_MONTHS[a[2].toLowerCase()]; y = +a[3]; if (a[3].length === 2) y = y < 70 ? 2000 + y : 1900 + y;
+  } else if ((a = s.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{2}|\d{4})$/)) && EI_MONTHS[a[1].toLowerCase()]) {
+    m = EI_MONTHS[a[1].toLowerCase()]; d = +a[2]; y = +a[3]; if (a[3].length === 2) y = y < 70 ? 2000 + y : 1900 + y;
+  } else return { err: `Can't read the date "${s.slice(0, 30)}"` };
+  if (!eiRealDate(y, m, d)) return { err: `"${s.slice(0, 30)}" is not a real date` };
+  if (y < 1990 || y > maxYear) return { err: `The year ${y} looks wrong` };
+  return { iso: eiIso(y, m, d) };
+}
+
+// Money. Handles $ and commas, (45.00), 45.00-, and 1.234,56. Returns { n } (signed, in dollars) or { err }, or null for a blank cell.
+function eiAmount(v) {
+  if (v == null) return null;
+  if (typeof v === "number") return Number.isFinite(v) ? eiAmountOk(v) : { err: "The amount is not a number" };
+  let s = String(v).trim();
+  if (s === "") return null;
+  let neg = false;
+  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+  s = s.replace(/[\s$€£¥]|usd/gi, "").replace(/−/g, "-");
+  if (s.endsWith("-")) { neg = true; s = s.slice(0, -1); }
+  if (s.startsWith("-")) { neg = true; s = s.slice(1); }
+  if (s.startsWith("+")) s = s.slice(1);
+  if (!/^[\d.,]+$/.test(s) || !/\d/.test(s)) return { err: `The amount "${String(v).trim().slice(0, 20)}" is not a number` };
+  const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
+  if (lc >= 0 && ld >= 0) s = lc > ld ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  else if (lc >= 0) {
+    if (/^\d{1,3}(,\d{3})+$/.test(s)) s = s.replace(/,/g, "");
+    else if (/^\d+,\d{1,2}$/.test(s)) s = s.replace(",", ".");
+    else return { err: `The amount "${String(v).trim().slice(0, 20)}" is not a number` };
+  } else if (ld >= 0 && (s.match(/\./g) || []).length > 1) {
+    if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ""); else return { err: `The amount "${String(v).trim().slice(0, 20)}" is not a number` };
+  }
+  const n = parseFloat(s);
+  if (!Number.isFinite(n)) return { err: `The amount "${String(v).trim().slice(0, 20)}" is not a number` };
+  return eiAmountOk(neg ? -n : n);
+}
+function eiAmountOk(n) {
+  const r = Math.round(n * 100) / 100;
+  if (Math.abs(r) > 99999999.99) return { err: "The amount is too large" };
+  return { n: r };
+}
+
+// Which column is which. Headings first; then, for anything left, what the cells look like.
+function eiAutoMap(headers, dataRows, ncols) {
+  const map = {}; EI_FIELDS.forEach(f => { map[f.key] = -1; });
+  const used = new Set();
+  if (headers) {
+    const pairs = [];
+    headers.forEach((h, c) => {
+      const hn = eiNorm(h); if (!hn) return;
+      EI_FIELDS.forEach((f, fi) => {
+        let sc = 0;
+        for (const w of f.words) { if (hn === w) sc = Math.max(sc, 3); else if ((" " + hn + " ").includes(" " + w + " ")) sc = Math.max(sc, 2); }
+        if (sc) pairs.push({ sc, fi, c, f: f.key });
+      });
+    });
+    pairs.sort((x, y) => y.sc - x.sc || x.fi - y.fi || x.c - y.c);
+    for (const p of pairs) if (map[p.f] < 0 && !used.has(p.c)) { map[p.f] = p.c; used.add(p.c); }
+  }
+  const sample = dataRows.slice(0, 40);
+  const col = (c) => sample.map(r => r.cells[c]).filter(v => v != null && String(v).trim() !== "");
+  const share = (vals, fn) => vals.length ? vals.filter(fn).length / vals.length : 0;
+  if (map.date < 0) { let bc = -1, bs = 0.6; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const s = share(col(c), v => !!(eiDate(v, "mdy") || {}).iso); if (s > bs) { bs = s; bc = c; } } if (bc >= 0) { map.date = bc; used.add(bc); } }
+  if (map.amount < 0) { let bc = -1, bs = 0.6; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const vals = col(c); if (!vals.length) continue; const s = share(vals, v => { const a = eiAmount(v); return !!(a && a.n != null) && !(typeof v === "string" && /^\d{4}$/.test(v.trim())); }); if (s > bs) { bs = s; bc = c; } } if (bc >= 0) { map.amount = bc; used.add(bc); } }
+  if (map.description < 0) { let bc = -1, bl = 0; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const vals = col(c).map(String); if (!vals.length || share(vals, v => !!(eiAmount(v) || {}).n === true) > 0.5) continue; const avg = vals.reduce((s, v) => s + v.length, 0) / vals.length; if (avg > bl) { bl = avg; bc = c; } } if (bc >= 0) { map.description = bc; used.add(bc); } }
+  return map;
+}
+// Date order and how costs are written, guessed from the cells.
+function eiDetect(dataRows, map) {
+  let order = "mdy";
+  if (map.date >= 0) {
+    let dm = false, md = false;
+    for (const r of dataRows.slice(0, 400)) {
+      const m = String(r.cells[map.date] == null ? "" : r.cells[map.date]).trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})/);
+      if (!m) continue; if (+m[1] > 12) dm = true; if (+m[2] > 12) md = true;
+    }
+    if (dm && !md) order = "dmy";
+  }
+  let neg = 0, pos = 0;
+  if (map.amount >= 0) for (const r of dataRows.slice(0, 400)) { const a = eiAmount(r.cells[map.amount]); if (a && a.n != null) { if (a.n < 0) neg++; else if (a.n > 0) pos++; } }
+  return { order, negMode: neg > pos ? "costs" : "skip" };
+}
+function eiGuessCategory(raw) { for (const [name, re] of EI_CAT_WORDS) if (re.test(raw)) return name; return "Other"; }
+
+const eiDescTokens = (s) => eiNorm(s).split(" ").filter(w => w.length >= 3 && !["the", "and", "for", "inc", "llc", "service", "services", "payment"].includes(w));
+const eiSimilar = (a, b) => {
+  const na = eiNorm(a), nb = eiNorm(b);
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  const tb = new Set(eiDescTokens(b)); return eiDescTokens(a).some(t => tb.has(t));
+};
+
+// Turns the rows into import items. Each has status "ok", "dup" (looks like one already saved or earlier in the file) or "bad" (cannot be imported).
+function eiBuild({ dataRows, map, order, negMode, existing, catMatch, nowYear }) {
+  const items = [];
+  const idx = new Map();
+  const put = (k, entry) => { const l = idx.get(k); if (l) l.push(entry); else idx.set(k, [entry]); };
+  for (const e of (existing || [])) { const a = Number(e.amount); if (!e.date || !Number.isFinite(a)) continue; put(String(e.date).slice(0, 10) + "|" + Math.round(a * 100), { desc: e.description || e.vendor || "", vendor: e.vendor || "", from: "saved", date: String(e.date).slice(0, 10) }); }
+  const get = (r, f) => { const c = map[f]; return c >= 0 && c < r.cells.length ? r.cells[c] : ""; };
+  for (const r of dataRows) {
+    const rawDate = get(r, "date"), rawAmt = get(r, "amount");
+    const text = (f, max) => String(get(r, f) == null ? "" : get(r, f)).trim().slice(0, max);
+    let description = text("description", 200), vendor = text("vendor", 100), notes = text("notes", 2000), catRaw = text("category", 100);
+    if (!r.cells.some(c => String(c == null ? "" : c).trim() !== "")) continue;
+    const it = { no: r.no, date: "", amount: 0, description, vendor, notes, catRaw, status: "ok", reason: "" };
+    const bad = (why) => { it.status = "bad"; it.reason = why; items.push(it); };
+    if (/^(grand\s+)?(sub)?totals?\b/i.test(description || vendor) && (rawDate == null || String(rawDate).trim() === "")) { it.skip = true; bad("Looks like a total row"); continue; }
+    const dt = eiDate(rawDate, order, nowYear);
+    if (!dt) { bad("No date"); continue; }
+    if (dt.err) { bad(dt.err); continue; }
+    const am = eiAmount(rawAmt);
+    if (!am) { bad("No amount"); continue; }
+    if (am.err) { bad(am.err); continue; }
+    let n = am.n;
+    if (n < 0) { if (negMode === "costs") n = -n; else { bad("Negative amount (a refund or credit)"); continue; } }
+    else if (n > 0 && negMode === "costs") { bad("Money in (a refund or credit), not a cost"); continue; }
+    if (n === 0) { bad("The amount is 0"); continue; }
+    if (!description) description = vendor || catRaw;
+    if (!description) { bad("No description"); continue; }
+    it.description = description; it.date = dt.iso; it.amount = n;
+    const k = dt.iso + "|" + Math.round(n * 100);
+    const hit = (idx.get(k) || []).find(x => eiSimilar(description, x.desc) || (vendor && x.vendor && eiNorm(vendor) === eiNorm(x.vendor) && eiSimilar(description, x.vendor)));
+    if (hit) { it.status = "dup"; it.reason = hit.from === "saved" ? `Looks like your "${String(hit.desc).slice(0, 40)}" on ${hit.date}` : `Same as row ${hit.no} in your file`; }
+    put(k, { desc: description, vendor, from: "file", no: r.no, date: dt.iso });
+    items.push(it);
+  }
+  return items;
+}
+// EI-LOGIC-END
+
+// ─── EXPENSE SPREADSHEET IMPORT (screen) ─────────────────────────────────────
+const eiMoney = (n) => Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const eiColLetter = (c) => { let s = "", n = c + 1; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+const EI_KEEP = "__keep__";
+function eiDownloadTemplate() {
+  const csv = "Date,Description,Amount,Category,Vendor,Notes\r\n2026-03-14,Replaced water heater,1450.00,Plumbing,Ace Plumbing,Invoice 2231\r\n2026-04-02,Lawn service,85.00,Landscaping,Green Thumb,\r\n";
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = "Steadwell expense import template.csv";
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone, onClose, toast }) {
+  const cc = useContext(CustomCatsContext);
+  const custom = cc?.list || [];
+  const [phase, setPhase] = useState("choose");   // choose, review, done
+  const [err, setErr] = useState("");
+  const [reading, setReading] = useState(false);
+  const [fileName, setFileName] = useState("");
+  const [sheets, setSheets] = useState([]);        // [{ name, rows }]
+  const [sheetIdx, setSheetIdx] = useState(0);
+  const [hasHeader, setHasHeader] = useState(true);
+  const [map, setMap] = useState({});
+  const [order, setOrder] = useState("mdy");
+  const [negMode, setNegMode] = useState("skip");
+  const [showCols, setShowCols] = useState(false);
+  const [catChoice, setCatChoice] = useState({});
+  const [dupPick, setDupPick] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [done, setDone] = useState(null);
+  const [undoing, setUndoing] = useState(false);
+  const fileRef = useRef(null);
+  const aliveRef = useRef(true);
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
+
+  const rows = sheets[sheetIdx]?.rows || [];
+  const ncols = useMemo(() => rows.reduce((m, r) => Math.max(m, r.cells.length), 0), [rows]);
+  const headers = hasHeader && rows[0] ? rows[0].cells : null;
+  const dataRows = useMemo(() => (hasHeader ? rows.slice(1) : rows), [rows, hasHeader]);
+  const tooMany = dataRows.length > EI_MAX_ROWS;
+
+  const setup = (sheet, header) => {
+    const body = header ? sheet.rows.slice(1) : sheet.rows;
+    const n = sheet.rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
+    const m = eiAutoMap(header ? sheet.rows[0].cells : null, body, n);
+    const d = eiDetect(body, m);
+    setMap(m); setOrder(d.order); setNegMode(d.negMode); setCatChoice({}); setDupPick({}); setShowCols(false);
+  };
+  const firstRowIsHeading = (sheet) => !(sheet.rows[0]?.cells || []).some(v => { const d = eiDate(v, "mdy"); return d && d.iso; });
+
+  const handleFile = async (e) => {
+    const pick = e.target.files?.[0];
+    e.target.value = "";
+    if (!pick || reading) return;
+    setErr("");
+    if (pick.size > EI_MAX_BYTES) { setErr("That file is over 5 MB. Split it into smaller files, for example one per year, and import them one at a time."); return; }
+    const ext = (pick.name.split(".").pop() || "").toLowerCase();
+    const isSheet = ["xlsx", "xls", "xlsm", "ods"].includes(ext);
+    const isText = ["csv", "tsv", "txt"].includes(ext) || /^text\//.test(pick.type);
+    if (!isSheet && !isText) { setErr("Please choose a CSV or Excel file (.csv, .xlsx or .xls). In Google Sheets, use File > Download."); return; }
+    setReading(true);
+    try {
+      const buf = await pick.arrayBuffer();
+      let list = [];
+      if (isSheet) {
+        let XLSX;
+        try { XLSX = await loadXLSX(); } catch { XLSX = null; }
+        if (!XLSX) { setErr("The Excel reader did not load. Check your connection, or save the file as CSV and choose that."); setReading(false); return; }
+        const wb = XLSX.read(buf, { type: "array", cellNF: true, sheetRows: EI_MAX_ROWS + 400 });
+        list = wb.SheetNames.map(name => ({ name, rows: eiSheetRows(XLSX, wb.Sheets[name]) })).filter(s => s.rows.length > 0);
+      } else {
+        let text;
+        try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch { text = new TextDecoder("windows-1252").decode(buf); }
+        const r = eiParseCSV(text);
+        if (r.length) list = [{ name: pick.name, rows: r }];
+      }
+      if (!aliveRef.current) return;
+      if (!list.length || list.every(s => s.rows.length < 1)) { setErr("We could not find any rows in that file."); setReading(false); return; }
+      // Start on the sheet that looks most like an expense list: one with a date and an amount column, then the longest.
+      let first = 0, bestScore = -1;
+      list.forEach((sh, i) => {
+        const h = firstRowIsHeading(sh); const body = h ? sh.rows.slice(1) : sh.rows;
+        const m = eiAutoMap(h ? sh.rows[0].cells : null, body, sh.rows.reduce((x, r) => Math.max(x, r.cells.length), 0));
+        const score = ((m.date >= 0 ? 1 : 0) + (m.amount >= 0 ? 1 : 0)) * 100000 + body.length;
+        if (score > bestScore) { bestScore = score; first = i; }
+      });
+      const header = firstRowIsHeading(list[first]);
+      setSheets(list); setSheetIdx(first); setHasHeader(header); setFileName(pick.name);
+      setup(list[first], header);
+      setPhase("review");
+    } catch (ex) {
+      if (aliveRef.current) setErr("We could not read that file. If it is password protected or damaged, save a fresh copy as CSV and try again.");
+    }
+    if (aliveRef.current) setReading(false);
+  };
+
+  const changeSheet = (i) => { setSheetIdx(i); const h = firstRowIsHeading(sheets[i]); setHasHeader(h); setup(sheets[i], h); };
+  const changeHeader = (v) => { setHasHeader(v); setup(sheets[sheetIdx], v); };
+
+  const items = useMemo(() => phase === "review" && !tooMany ? eiBuild({ dataRows, map, order, negMode, existing: expenses }) : [], [phase, dataRows, map, order, negMode, expenses, tooMany]);
+  const bad = items.filter(i => i.status === "bad");
+  const dups = items.filter(i => i.status === "dup");
+  const chosen = items.filter(i => i.status === "ok" || (i.status === "dup" && dupPick[i.no]));
+  const total = Math.round(chosen.reduce((s, i) => s + Math.round(i.amount * 100), 0)) / 100;
+  const dates = chosen.map(i => i.date).sort();
+  const negCount = useMemo(() => map.amount >= 0 ? dataRows.filter(r => { const a = eiAmount(r.cells[map.amount]); return a && a.n < 0; }).length : 0, [dataRows, map.amount]);
+
+  // Category names the file uses that are not on our list.
+  const catInfo = useMemo(() => {
+    const seen = new Map();
+    for (const it of items) {
+      if (it.status === "bad" || !it.catRaw) continue;
+      const k = normCatKey(it.catRaw);
+      if (!seen.has(k)) seen.set(k, { raw: it.catRaw, match: findExistingCategory(it.catRaw, custom), n: 0 });
+      seen.get(k).n++;
+    }
+    const all = [...seen.entries()].map(([k, v]) => ({ k, ...v }));
+    return { matched: all.filter(x => x.match), unmatched: all.filter(x => !x.match) };
+  }, [items, custom]);
+  const choiceFor = (c) => catChoice[c.k] || eiGuessCategory(c.raw);
+  const finalCategory = (it) => {
+    if (!it.catRaw) return null;
+    const k = normCatKey(it.catRaw);
+    const m = findExistingCategory(it.catRaw, custom);
+    if (m) return m;
+    const u = catInfo.unmatched.find(x => x.k === k);
+    const ch = u ? choiceFor(u) : "Other";
+    return ch === EI_KEEP ? it.catRaw.slice(0, 100) : ch;
+  };
+
+  const mapped = map.date >= 0 && map.amount >= 0;
+  const canImport = phase === "review" && mapped && !tooMany && chosen.length > 0 && !saving;
+
+  const doImport = async () => {
+    if (!canImport) return;
+    setSaving(true); setProgress(0); setErr("");
+    const payload = chosen.map(it => ({
+      description: it.description, amount: it.amount, date: it.date, category: finalCategory(it),
+      vendor: it.vendor || null, notes: it.notes || null, user_id: userId, property_id: propertyId,
+    }));
+    const saved = []; let failed = false;
+    for (let i = 0; i < payload.length; i += 200) {
+      const { data, error } = await supabase.from("expenses").insert(payload.slice(i, i + 200)).select();
+      if (error || !data) { failed = true; break; }
+      saved.push(...data);
+      if (aliveRef.current) setProgress(saved.length);
+    }
+    if (saved.length) onImported && onImported(saved);
+    if (!aliveRef.current) return;
+    setSaving(false);
+    if (failed && !saved.length) { setErr("Nothing was imported. Check your connection and try again."); return; }
+    const sum = Math.round(saved.reduce((s, r) => s + Math.round(Number(r.amount) * 100), 0)) / 100;
+    setDone({ rows: saved, planned: payload.length, failed, sum });
+    setPhase("done");
+  };
+
+  const undo = async () => {
+    if (!done || undoing) return;
+    setUndoing(true);
+    const ids = done.rows.map(r => r.id); const gone = [];
+    let failed = false;
+    for (let i = 0; i < ids.length; i += 100) {
+      const part = ids.slice(i, i + 100);
+      const { error } = await supabase.from("expenses").delete().in("id", part).eq("property_id", propertyId);
+      if (error) failed = true; else gone.push(...part);
+    }
+    if (gone.length) onUndone && onUndone(gone);
+    if (!aliveRef.current) return;
+    if (failed) { toast("Some of the import could not be undone. You can delete those expenses yourself.", "error"); setUndoing(false); setDone(d => ({ ...d, rows: d.rows.filter(r => !gone.includes(r.id)) })); return; }
+    toast("Import undone ✓");
+    onClose();
+  };
+
+  const colOptions = Array.from({ length: ncols }, (_, c) => {
+    const head = headers && String(headers[c] == null ? "" : headers[c]).trim();
+    const sample = !head && dataRows[0] ? String(dataRows[0].cells[c] == null ? "" : dataRows[0].cells[c]).trim().slice(0, 20) : "";
+    return { c, label: `Column ${eiColLetter(c)}${head ? ": " + head.slice(0, 28) : sample ? " (" + sample + ")" : ""}` };
+  });
+  const colSelect = (key, label, required) => (
+    <div className="field" key={key}>
+      <label>{label}{required ? "" : " (optional)"}</label>
+      <select value={map[key] >= 0 ? map[key] : ""} onChange={e => setMap(m => ({ ...m, [key]: e.target.value === "" ? -1 : Number(e.target.value) }))}>
+        <option value="">{required ? "Choose a column" : "Not in my file"}</option>
+        {colOptions.map(o => <option key={o.c} value={o.c}>{o.label}</option>)}
+      </select>
+    </div>
+  );
+
+  const footer = (
+    <div className="modal-footer">
+      {phase === "choose" && <button className="btn btn-ghost" onClick={onClose} disabled={reading}>Cancel</button>}
+      {phase === "review" && <>
+        <button className="btn btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>
+        <button className="btn btn-primary" onClick={doImport} disabled={!canImport}>
+          {saving ? `Importing ${progress} of ${chosen.length}…` : chosen.length ? `Import ${chosen.length} expense${chosen.length === 1 ? "" : "s"}` : "Nothing to import"}
+        </button>
+      </>}
+      {phase === "done" && <>
+        <button className="btn btn-ghost" onClick={undo} disabled={undoing || !done?.rows.length}>{undoing ? "Undoing…" : "Undo import"}</button>
+        <button className="btn btn-primary" onClick={onClose} disabled={undoing}>Done</button>
+      </>}
+    </div>
+  );
+
+  const shownBad = bad.slice(0, 30);
+  return (
+    <Modal title="Import expenses from a spreadsheet" onClose={() => { if (!saving && !reading && !undoing) onClose(); }} footer={footer}>
+      <input ref={fileRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.ods,text/csv" style={{ display: "none" }} onChange={handleFile} />
+      {phase === "choose" && (
+        <div>
+          <p className="fc-lead">Bring in your past expenses all at once. Upload a CSV or Excel file with a row for each expense. You will check everything before it is saved, and you can undo the import afterwards.</p>
+          <button type="button" className="fc-upload" onClick={() => fileRef.current?.click()} disabled={reading}>
+            <span className="fc-upload-i" aria-hidden="true">{reading ? <span className="fc-spin" /> : <ExpenseImportIcon size={26} />}</span>
+            <span className="fc-upload-t">{reading ? "Reading your file…" : "Choose your spreadsheet"}</span>
+            <span className="fc-upload-s">{reading ? "One moment." : "CSV or Excel, up to 5 MB and 2,000 expenses"}</span>
+          </button>
+          <div role="status" aria-live="polite">{err && <p className="fc-err">{err}</p>}</div>
+          <p className="fc-quiet" style={{ marginTop: ".9rem" }}>Each row needs a <b>date</b> and an <b>amount</b>. A description, category, vendor and notes are a bonus. Column names do not need to match exactly. We match them for you and you can change any of them.</p>
+          <p className="fc-quiet">Leave out your mortgage, insurance and HOA payments if you track them under Fixed costs, since those post automatically. Utility bills belong under Utilities.</p>
+          <button type="button" className="fc-link" onClick={eiDownloadTemplate}>Download a template</button>
+        </div>
+      )}
+      {phase === "review" && (
+        <div>
+          <p className="fc-quiet" style={{ marginTop: 0 }}><b>{fileName}</b>{sheets.length > 1 ? "" : `, ${dataRows.length} row${dataRows.length === 1 ? "" : "s"}`}. <button type="button" className="fc-link" style={{ minHeight: 0, padding: 0 }} onClick={() => { setPhase("choose"); setErr(""); }} disabled={saving}>Choose a different file</button></p>
+          {sheets.length > 1 && (
+            <div className="field" style={{ marginBottom: ".6rem" }}>
+              <label>Which sheet has your expenses?</label>
+              <select value={sheetIdx} onChange={e => changeSheet(Number(e.target.value))} disabled={saving}>
+                {sheets.map((s, i) => <option key={i} value={i}>{s.name} ({s.rows.length} rows)</option>)}
+              </select>
+            </div>
+          )}
+          {tooMany ? (
+            <p className="fc-err" role="alert">This sheet has {dataRows.length.toLocaleString()} rows. We import up to {EI_MAX_ROWS.toLocaleString()} at a time. Split it into smaller files, for example one per year, and import them one after another.</p>
+          ) : (<>
+            <FcCheck checked={hasHeader} onChange={changeHeader} label="The first row is headings" help="Untick this if your first row is already an expense." />
+
+            {(() => {
+              const open = showCols || !mapped;
+              const found = EI_FIELDS.filter(f => map[f.key] >= 0).map(f => `${f.label} (column ${eiColLetter(map[f.key])})`);
+              return (<>
+                <div className="ir-head"><div className="ir-h">Your columns</div>
+                  {mapped && <button type="button" className="fc-link" onClick={() => setShowCols(v => !v)}>{open ? "Hide" : "Change columns"}</button>}
+                </div>
+                {!open && <p className="fc-quiet">We matched: {found.join(", ")}. Dates are read {order === "dmy" ? "day first (14/03/2026)" : "month first (03/14/2026)"}.</p>}
+                {open && (<>
+                  <div className="fg">
+                    {colSelect("date", "Date", true)}
+                    {colSelect("amount", "Amount", true)}
+                    {colSelect("description", "Description")}
+                    {colSelect("category", "Category")}
+                    {colSelect("vendor", "Vendor or contractor")}
+                    {colSelect("notes", "Notes")}
+                  </div>
+                  {map.date >= 0 && (
+                    <div className="field" style={{ marginTop: ".6rem" }}>
+                      <label>Dates are written as</label>
+                      <select value={order} onChange={e => setOrder(e.target.value)}>
+                        <option value="mdy">Month first (03/14/2026)</option>
+                        <option value="dmy">Day first (14/03/2026)</option>
+                      </select>
+                    </div>
+                  )}
+                </>)}
+                {negCount > 0 && (
+                  <div className="field" style={{ marginTop: ".6rem" }}>
+                    <label>Amounts below zero are</label>
+                    <select value={negMode} onChange={e => setNegMode(e.target.value)}>
+                      <option value="skip">Refunds or credits (skip them)</option>
+                      <option value="costs">My costs (skip the positive amounts instead)</option>
+                    </select>
+                  </div>
+                )}
+              </>);
+            })()}
+
+            {!mapped && <p className="fc-warn" style={{ marginTop: ".8rem" }}>Choose the date and amount columns to continue.</p>}
+
+            {mapped && (<>
+              <div className="ir-head"><div className="ir-h">What will be added</div></div>
+              <div className="fc-note" role="status">
+                {chosen.length === 0 ? <b>Nothing is ready to import yet.</b> : <><b>{chosen.length} expense{chosen.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(total)}</b>, from {fmtD(dates[0])}{dates[dates.length - 1] !== dates[0] ? ` to ${fmtD(dates[dates.length - 1])}` : ""}.</>}
+                {(dups.length > 0 || bad.length > 0) && <> {dups.length > 0 && (dups.length === 1 ? "1 looks like a duplicate. " : `${dups.length} look like duplicates. `)}{bad.length > 0 && `${bad.length} can't be imported.`}</>}
+              </div>
+              {chosen.slice(0, 5).map(it => (
+                <div className="ir-row" key={it.no} style={{ fontSize: ".84rem", display: "flex", gap: ".6rem", justifyContent: "space-between" }}>
+                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{fmtD(it.date)} · {it.description}{finalCategory(it) ? ` · ${finalCategory(it)}` : ""}</span>
+                  <b style={{ flexShrink: 0 }}>{eiMoney(it.amount)}</b>
+                </div>
+              ))}
+              {chosen.length > 5 && <p className="fc-quiet">and {chosen.length - 5} more</p>}
+
+              {catInfo.unmatched.length > 0 && (<>
+                <div className="ir-head"><div className="ir-h">Categories we did not recognise</div></div>
+                <p className="fc-quiet">Pick where each should go. We made a guess for you.</p>
+                {catInfo.unmatched.slice(0, 40).map(c => (
+                  <div className="ir-row" key={c.k} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: ".6rem", alignItems: "center" }}>
+                    <span style={{ fontSize: ".86rem", overflow: "hidden", textOverflow: "ellipsis" }}><b>{c.raw}</b> <span style={{ color: "#6E665D" }}>({c.n})</span></span>
+                    <select aria-label={`Category for ${c.raw}`} value={choiceFor(c)} onChange={e => setCatChoice(p => ({ ...p, [c.k]: e.target.value }))}>
+                      <option value={EI_KEEP}>Keep “{c.raw.slice(0, 24)}” as written</option>
+                      {custom.length > 0 && <optgroup label="Your categories">{custom.map(x => <option key={x} value={x}>{x}</option>)}</optgroup>}
+                      {CATEGORY_GROUPS.map(g => <optgroup key={g.label} label={g.label}>{g.items.map(x => <option key={x} value={x}>{x}</option>)}</optgroup>)}
+                    </select>
+                  </div>
+                ))}
+                {catInfo.unmatched.length > 40 && <p className="fc-quiet">{catInfo.unmatched.length - 40} more names will use a guessed category.</p>}
+              </>)}
+
+              {dups.length > 0 && (<>
+                <div className="ir-head"><div className="ir-h">Possible duplicates ({dups.length})</div>
+                  <div className="ir-bulk"><button type="button" className="fc-link" onClick={() => setDupPick(Object.fromEntries(dups.map(d => [d.no, true])))}>Add all</button><button type="button" className="fc-link" onClick={() => setDupPick({})}>None</button></div>
+                </div>
+                <p className="fc-quiet">Same date and amount as something you already have. These start unticked.</p>
+                {dups.slice(0, 50).map(d => (
+                  <div className="ir-row" key={d.no}>
+                    <FcCheck checked={!!dupPick[d.no]} onChange={v => setDupPick(p => ({ ...p, [d.no]: v }))} label={`${fmtD(d.date)}, ${d.description}, ${eiMoney(d.amount)}`} help={`Row ${d.no}. ${d.reason}.`} />
+                  </div>
+                ))}
+                {dups.length > 50 && <p className="fc-quiet">and {dups.length - 50} more. Use Add all if you want them.</p>}
+              </>)}
+
+              {bad.length > 0 && (<>
+                <div className="ir-head"><div className="ir-h">Rows we skipped ({bad.length})</div></div>
+                {shownBad.map(b => <p className="fc-warn" key={b.no}>Row {b.no}: {b.reason}</p>)}
+                {bad.length > 30 && <p className="fc-quiet">and {bad.length - 30} more.</p>}
+                <p className="fc-quiet">Fix these in your file and import them again, or add them by hand.</p>
+              </>)}
+            </>)}
+          </>)}
+          <div role="status" aria-live="polite">{err && <p className="fc-err">{err}</p>}</div>
+        </div>
+      )}
+      {phase === "done" && done && (
+        <div>
+          <p className="fc-lead" role="status">
+            {done.failed
+              ? <>Imported <b>{done.rows.length} of {done.planned}</b> expenses ({eiMoney(done.sum)}) before the connection failed.</>
+              : <>Imported <b>{done.rows.length} expense{done.rows.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(done.sum)}</b>.</>}
+          </p>
+          {done.failed && <p className="fc-warn">The rest were not saved. Run the same file again and the ones that went in are flagged as duplicates, so you can add just the missing ones.</p>}
+          <p className="fc-quiet">They are in your Expenses list now. Press Undo import to remove everything this import added.</p>
+        </div>
+      )}
+    </Modal>
+  );
+}
+function ExpenseImportIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, verticalAlign: "middle" }}>
+      <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" /><path d="M12 4v11" /><path d="M8 11l4 4 4-4" />
+    </svg>
   );
 }
 
@@ -31687,7 +32281,7 @@ export default function App() {
         // Tasks are scoped to the home, not the person, so tasks added by a teammate show up too.
         supabase.from("tasks").select("*").eq("property_id", activePid).order("created_at", { ascending: false }),
         supabase.from("warranties").select("*").eq("property_id", activePid).order("expiry_date", { ascending: true }),
-        supabase.from("expenses").select("*").eq("property_id", activePid).order("date", { ascending: false }),
+        ahFetchAll(() => supabase.from("expenses").select("*").eq("property_id", activePid).order("date", { ascending: false }).order("id")),
         supabase.from("asset_service_log").select("*").eq("property_id", activePid).order("service_date", { ascending: false }),
         // A shared home uses its owner's contractor list (read only for invited people).
         supabase.from("contractors").select("*").eq("user_id", activeIsShared ? (activeP?.user_id || uid) : uid).order("name", { ascending: true }),
@@ -31876,7 +32470,7 @@ export default function App() {
     const [t, w, e, sl, proj, con] = await Promise.all([
       supabase.from("tasks").select("*").eq("property_id", propertyId).order("created_at", { ascending: false }),
       supabase.from("warranties").select("*").eq("property_id", propertyId).order("expiry_date", { ascending: true }),
-      supabase.from("expenses").select("*").eq("property_id", propertyId).order("date", { ascending: false }),
+      ahFetchAll(() => supabase.from("expenses").select("*").eq("property_id", propertyId).order("date", { ascending: false }).order("id")),
       supabase.from("asset_service_log").select("*").eq("property_id", propertyId).order("service_date", { ascending: false }),
       supabase.from("projects").select("*").eq("property_id", propertyId),
       supabase.from("contractors").select("*").eq("user_id", isShared ? (newProfile?.user_id || uid) : uid).order("name", { ascending: true }),
