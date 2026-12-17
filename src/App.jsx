@@ -1,4 +1,4 @@
-// Steadwell v516 — 2026-12-17
+// Steadwell v517 — 2026-12-17
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -3768,6 +3768,9 @@ button.ad-row:hover,a.ad-row:hover{background:var(--cream)}
 .fcu-item{padding:.5rem 0;border-top:1px solid var(--stone)}
 .fcu-from{display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:#6E665D;margin:.1rem 0 0 2.4rem}
 .fcu-from input{font:inherit;font-size:.82rem;padding:.25rem .45rem;border:1px solid var(--stone);border-radius:8px;min-height:0}
+.ei-tpl{display:grid;gap:.35rem;margin-top:.8rem;padding:.8rem .9rem;border:1px solid var(--stone);border-radius:12px;background:var(--cream2);font-size:.84rem;line-height:1.45}
+.ei-tpl>span{color:#5E574F}
+.ei-tpl-btns{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;margin-top:.2rem}
 .xr-assetbtn{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:underline dotted;min-height:0}
 .auth-invite{margin:0 0 1rem;padding:.7rem .85rem;border-radius:10px;background:#EAF2EE;border:1px solid rgba(35,74,61,.2);color:#234A3D;font-size:.84rem;line-height:1.5}
 .pp-lab{display:block;font-size:.8rem;font-weight:700;color:var(--dark);margin:1rem 0 .3rem}
@@ -25040,6 +25043,7 @@ function eiBuild({ dataRows, map, order, negMode, existing, catMatch, nowYear })
     const it = { no: r.no, date: "", amount: 0, description, vendor, notes, catRaw, assetRaw, link: null, payment: eiPayment(payRaw), tags: expMergeTags([], expSplitTags(get(r, "tags"))), status: "ok", reason: "" };
     if (linkRaw) { const lk = eiLink(linkRaw); if (lk) it.link = lk; else { it.linkBad = true; it.notes = (notes ? notes + "\n" : "") + "Link: " + linkRaw.slice(0, 300); } }
     const bad = (why) => { it.status = "bad"; it.reason = why; items.push(it); };
+    if (description.toLowerCase().startsWith(EI_EXAMPLE.toLowerCase())) { it.skip = true; bad("Example row from the template, left out"); continue; }
     if (/^(grand\s+)?(sub)?totals?\b/i.test(description || vendor) && (rawDate == null || String(rawDate).trim() === "")) { it.skip = true; bad("Looks like a total row"); continue; }
     const dt = eiDate(rawDate, order, nowYear);
     if (!dt) { bad("No date"); continue; }
@@ -25068,12 +25072,67 @@ function eiBuild({ dataRows, map, order, negMode, existing, catMatch, nowYear })
 const eiMoney = (n) => Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const eiColLetter = (c) => { let s = "", n = c + 1; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 const EI_KEEP = "__keep__";
-function eiDownloadTemplate() {
-  const csv = "Date,Description,Amount,Category,Vendor,Notes,Tags\r\n2026-03-14,Replaced water heater,1450.00,Plumbing,Ace Plumbing,Invoice 2231,Rental; 2026 repairs\r\n2026-04-02,Lawn service,85.00,Landscaping,Green Thumb,,\r\n";
-  const blob = new Blob([csv], { type: "text/csv" });
+// The template: an Excel file (an Expenses sheet with every column Steadwell understands, plus a short guide) or the same
+// columns as a CSV. Two example rows start with "Example - " and are left out when the file is imported.
+const EI_EXAMPLE = "Example - ";
+const EI_TPL_HEAD = ["Date", "Description", "Amount", "Category", "Vendor or contractor", "Asset", "Payment method", "Link (URL)", "Tags", "Notes"];
+const eiTemplateRows = () => {
+  const y = localISO().slice(0, 4);
+  return [
+    [`${y}-03-14`, EI_EXAMPLE + "replaced water heater", 1450, "Plumbing", "Ace Plumbing", "Water heater", "Card", "https://example.com/invoice-2231", `Rental; ${y} repairs`, "Invoice 2231"],
+    [`${y}-04-02`, EI_EXAMPLE + "monthly lawn service", 85, "Landscaping", "Green Thumb Lawn Care", "", "Check", "", "", ""],
+  ];
+};
+const EI_GUIDE = [
+  ["How to fill in this template"],
+  [""],
+  ["1. Go to the Expenses sheet and add one expense per row. Delete the two example rows, or leave them: rows that start with \"Example - \" are left out automatically."],
+  ["2. Save the file, then in Steadwell choose Money, + Add, Import spreadsheet and pick the file."],
+  ["3. You can also upload a spreadsheet you already have, with any column names. Steadwell asks you to match the columns, and you can check everything before it is saved."],
+  [""],
+  ["Column", "Needed?", "What to put there"],
+  ["Date", "Yes", "When you paid. Any common format works, such as 3/14/2026, 2026-03-14 or Mar 14, 2026."],
+  ["Amount", "Yes", "The cost as a number. A $ sign and commas are fine. Refunds and credits are left out."],
+  ["Description", "Recommended", "What it was, such as Replaced water heater."],
+  ["Category", "Optional", "For example Plumbing, HVAC, Landscaping or Appliances. Names we do not recognise are kept as you wrote them or matched to a close category, and you can change them before importing."],
+  ["Vendor or contractor", "Optional", "Who you paid. If it matches a contractor you saved in Steadwell, the two are linked."],
+  ["Asset", "Optional", "The appliance or system it was for, written as it is named in your Steadwell Assets. Matched by name."],
+  ["Payment method", "Optional", "Card, Cash, Check, Bank transfer or Other."],
+  ["Link (URL)", "Optional", "A web address for a receipt, invoice or product page. It must start with http:// or https://"],
+  ["Tags", "Optional", "Your own labels, separated by commas or semicolons, such as Rental; Kitchen remodel. Up to 10 per expense."],
+  ["Notes", "Optional", "Anything else, such as an invoice number."],
+  [""],
+  ["Please leave out"],
+  ["Mortgage, insurance, HOA and property tax payments if you track them under Fixed costs, since those are added automatically. Utility bills belong under Utilities."],
+  [""],
+  ["Limits: up to 2,000 expenses and 5 MB per file. Nothing is saved until you check and confirm, and you can undo an import afterwards."],
+];
+function eiSaveBlob(blob, name) {
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a"); a.href = url; a.download = "Steadwell expense import template.csv";
+  const a = document.createElement("a"); a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function eiTemplateCsv() {
+  const q = v => { const t = String(v == null ? "" : v); return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  return "\uFEFF" + [EI_TPL_HEAD, ...eiTemplateRows()].map(r => r.map(q).join(",")).join("\r\n") + "\r\n";
+}
+async function eiDownloadTemplate(kind = "xlsx", toast) {
+  if (kind === "xlsx") {
+    try {
+      const X = await loadXLSX();
+      const wb = X.utils.book_new();
+      const ws = X.utils.aoa_to_sheet([EI_TPL_HEAD, ...eiTemplateRows()]);
+      ws["!cols"] = [{ wch: 12 }, { wch: 34 }, { wch: 11 }, { wch: 16 }, { wch: 24 }, { wch: 18 }, { wch: 16 }, { wch: 34 }, { wch: 26 }, { wch: 22 }];
+      X.utils.book_append_sheet(wb, ws, "Expenses");
+      const gs = X.utils.aoa_to_sheet(EI_GUIDE);
+      gs["!cols"] = [{ wch: 24 }, { wch: 14 }, { wch: 110 }];
+      X.utils.book_append_sheet(wb, gs, "How to fill this in");
+      const out = X.write(wb, { bookType: "xlsx", type: "array" });
+      eiSaveBlob(new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "Steadwell expense import template.xlsx");
+      return;
+    } catch (e) { console.error("Template build error:", e && e.message); toast?.("We could not build the Excel file, so here is the CSV version instead."); }
+  }
+  eiSaveBlob(new Blob([eiTemplateCsv()], { type: "text/csv" }), "Steadwell expense import template.csv");
 }
 function ExpenseImportModal({ userId, propertyId, expenses, assets = [], contractors = [], knownTags = [], onImported, onUndone, onClose, toast }) {
   const cc = useContext(CustomCatsContext);
@@ -25325,9 +25384,16 @@ function ExpenseImportModal({ userId, propertyId, expenses, assets = [], contrac
             <span className="fc-upload-s">{reading ? "One moment." : "CSV or Excel, up to 5 MB and 2,000 expenses"}</span>
           </button>
           <div role="status" aria-live="polite">{err && <p className="fc-err">{err}</p>}</div>
-          <p className="fc-quiet" style={{ marginTop: ".9rem" }}>Each row needs a <b>date</b> and an <b>amount</b>. Description, category, vendor, asset, payment method, link and notes are optional.</p>
+          <p className="fc-quiet" style={{ marginTop: ".9rem" }}>Each row needs a <b>date</b> and an <b>amount</b>. Everything else is optional: description, category, vendor or contractor, asset, payment method, link (URL), tags and notes.</p>
           <p className="fc-quiet">Leave out your mortgage, insurance and HOA payments if you track them under Fixed costs, since those post automatically. Utility bills belong under Utilities.</p>
-          <button type="button" className="fc-link" onClick={eiDownloadTemplate}>Download a template</button>
+          <div className="ei-tpl" data-testid="ei-template">
+            <b>Starting from scratch?</b>
+            <span>Our template has every column Steadwell understands, two example rows and a short guide to filling it in.</span>
+            <span className="ei-tpl-btns">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => eiDownloadTemplate("xlsx", toast)}>Download Excel template</button>
+              <button type="button" className="fc-link" onClick={() => eiDownloadTemplate("csv", toast)}>or the CSV version</button>
+            </span>
+          </div>
         </div>
       )}
 
@@ -25418,7 +25484,7 @@ function ExpenseImportModal({ userId, propertyId, expenses, assets = [], contrac
 
       {phase === "review" && (
         <div>
-          <p className="fc-quiet" style={{ marginTop: 0 }}>{chosen.length === 0 ? <b>Nothing is ready to import yet.</b> : <>Ready to add <b>{chosen.length} expense{chosen.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(total)}</b>, from {fmtD(dates[0])}{dates[dates.length - 1] !== dates[0] ? ` to ${fmtD(dates[dates.length - 1])}` : ""}.</>}
+          <p className="fc-quiet" style={{ marginTop: 0 }}>{chosen.length === 0 ? (items.length > 0 && items.every(i => i.status === "bad" && String(i.reason || "").startsWith("Example row")) ? <b>This file only has the template's two example rows. Add your own expenses to it and upload it again.</b> : <b>Nothing is ready to import yet.</b>) : <>Ready to add <b>{chosen.length} expense{chosen.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(total)}</b>, from {fmtD(dates[0])}{dates[dates.length - 1] !== dates[0] ? ` to ${fmtD(dates[dates.length - 1])}` : ""}.</>}
             {(dups.length > 0 || bad.length > 0) && <> {dups.length > 0 && (dups.length === 1 ? "1 looks like a duplicate. " : `${dups.length} look like duplicates. `)}{bad.length > 0 && `${bad.length} can't be imported.`}</>}</p>
           {chosen.slice(0, 5).map(it => {
             const aid = assetFor(it);
