@@ -1,4 +1,4 @@
-// Steadwell v513 — 2026-12-15
+// Steadwell v515 — 2026-12-17
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -3743,6 +3743,28 @@ button.ad-row:hover,a.ad-row:hover{background:var(--cream)}
 .ir-sev{font-style:normal;display:inline-block;font-size:.68rem;font-weight:700;border:1.5px solid;border-radius:999px;padding:0 7px;margin-right:.45rem;vertical-align:1px;line-height:1.5}
 .ir-keep{margin-top:1.1rem;padding-top:.8rem;border-top:1px solid var(--stone)}
 .fg .field select{min-width:0}
+.ei-scroll{overflow-x:auto;border:1px solid var(--stone);border-radius:10px;margin:.5rem 0 .4rem;-webkit-overflow-scrolling:touch}
+.ei-table{border-collapse:collapse;width:max-content;min-width:100%;font-size:.8rem}
+.ei-table th,.ei-table td{padding:.4rem .55rem;text-align:left;vertical-align:top;border-bottom:1px solid var(--stone);min-width:128px;max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ei-table th{background:var(--cream2);font-weight:600;vertical-align:bottom}
+.ei-table th.on,.ei-table td.on{background:rgba(35,74,61,.06)}
+.ei-table th select{width:100%;margin-top:.3rem;font-size:.8rem;min-width:0}
+.ei-colname{color:#6E665D;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:640px){.ei-col{padding:.6rem .7rem;border:1px solid var(--stone);border-radius:10px;margin-bottom:.5rem;background:var(--white)}.ei-col.on{background:rgba(35,74,61,.06);border-color:rgba(35,74,61,.35)}.ei-col-sample{font-size:.82rem;margin:.15rem 0 .45rem;color:var(--dark);overflow-wrap:anywhere}.ei-col select{width:100%}}
+.xr-taglist{display:flex;gap:.3rem;flex-wrap:wrap;margin-top:.35rem}
+.xr-tagchip{background:rgba(35,74,61,.09);color:var(--pine);border:0;border-radius:999px;padding:.12rem .6rem;font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;min-height:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xr-tagmore{font-size:.72rem;color:#6E665D;align-self:center}
+.xr-filters{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:0 1rem;margin-bottom:.6rem}
+.xr-fsel{font-size:.8rem;color:var(--pine);font-weight:700;background:var(--white);border:1px solid var(--stone);border-radius:999px;padding:.3rem .7rem;font-family:inherit;cursor:pointer;max-width:11rem;min-width:0}
+.xr-selbtn{margin-left:auto;min-height:0}
+.xr-sel{background:rgba(35,74,61,.07)}
+.xr-selmode{cursor:pointer}
+.xr-selmode .xr-tagchip,.xr-selmode .xr-assetbtn,.xr-selmode .xr-clip,.xr-selmode .xr-ctx{pointer-events:none}
+.xr-box{width:28px;height:28px;border-radius:8px;border:2px solid var(--mid);background:var(--white);display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:.9rem;font-weight:700;cursor:pointer;padding:0;min-height:0;justify-self:end}
+.xr-box.on{background:var(--pine);border-color:var(--pine)}
+.xr-bar{position:sticky;bottom:.75rem;z-index:20;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.8rem 1rem 0;padding:.6rem .8rem;background:var(--white);border:1px solid var(--stone);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.xr-bar-n{font-weight:700;font-size:.85rem;margin-right:auto}
+.xr-assetbtn{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:underline dotted;min-height:0}
 .auth-invite{margin:0 0 1rem;padding:.7rem .85rem;border-radius:10px;background:#EAF2EE;border:1px solid rgba(35,74,61,.2);color:#234A3D;font-size:.84rem;line-height:1.5}
 .pp-lab{display:block;font-size:.8rem;font-weight:700;color:var(--dark);margin:1rem 0 .3rem}
 .pp-area{width:100%;box-sizing:border-box;min-height:84px;padding:.6rem .75rem;border:1.5px solid var(--stone);border-radius:var(--r-sm);background:var(--white);font:inherit;font-size:.92rem;color:var(--dark);resize:vertical}
@@ -11931,7 +11953,7 @@ function ExpenseFileUpload({ userId, expenseId, currentUrl, onUploaded, label="R
   );
 }
 
-function ExpenseForm({ data, onChange, projects=[], userId, planData, onUpgrade, contractors=[] }) {
+function ExpenseForm({ data, onChange, projects=[], userId, planData, onUpgrade, contractors=[], assets=[], knownTags=[] }) {
   const f = (k,v) => onChange({...data,[k]:v});
 
   const handleReceiptScan = (fields) => {
@@ -11966,8 +11988,13 @@ function ExpenseForm({ data, onChange, projects=[], userId, planData, onUpgrade,
         <div className="field"><label>Amount ($)</label><input type="number" min="0" value={data.amount||""} onChange={e=>f("amount",e.target.value)} placeholder="0" /></div>
         <div className="field"><label>Date</label><input type="date" value={data.date||""} onChange={e=>f("date",e.target.value)} /></div>
         <div className="field s2"><label>Contractor</label>
-          <ContractorPicker value={data.vendor||""} onChange={v=>f("vendor",v)} contractors={contractors} placeholder="Who did the work"/>
+          <ContractorPicker value={data.vendor||""} onChange={v=>{ const c = contractors.find(x=>x.name===v); onChange(c ? {...data,vendor:v,contractor_id:c.id} : ("contractor_id" in data ? {...data,vendor:v,contractor_id:null} : {...data,vendor:v})); }} contractors={contractors} placeholder="Who did the work"/>
         </div>
+        {assets.some(a=>!a.warranty_only) && (
+          <div className="field s2"><label>Asset it belongs to (optional)</label>
+            <AssetPicker assetId={data.asset_id||null} assets={assets} onChange={({asset_id})=>f("asset_id",asset_id)}/>
+          </div>
+        )}
         {projects.length > 0 && (
           <div className="field s2">
             <label>Link to Project (optional)</label>
@@ -11977,6 +12004,29 @@ function ExpenseForm({ data, onChange, projects=[], userId, planData, onUpgrade,
             </select>
           </div>
         )}
+        <div className="field"><label>Payment method</label>
+          <select value={data.payment_method||""} onChange={e=>f("payment_method",e.target.value||null)}>
+            <option value="">Not set</option>
+            {EXPENSE_PAYMENT_METHODS.map(m=><option key={m} value={m}>{m}</option>)}
+          </select>
+        </div>
+        <div className="field"><label>Link (optional)</label><input type="text" inputMode="url" maxLength={2000} value={data.link_url||""} onChange={e=>f("link_url",e.target.value)} placeholder="https://" /></div>
+        <div className="field s2"><label htmlFor="ex-tag">Tags <span style={{fontWeight:400,color:"#8A8178"}}>(optional)</span></label>
+          {(()=>{ const sel = expTags(data); const chips = [...knownTags.slice(0,12), ...sel.filter(t=>!knownTags.slice(0,12).some(k=>k.toLowerCase()===t.toLowerCase()))];
+            const addTyped = () => { if(!(data._tagText||"").trim()) return; onChange({...data, tags: expMergeTags(sel, expSplitTags(data._tagText), knownTags), _tagText:""}); };
+            const toggle = (t) => { const has = sel.some(x=>x.toLowerCase()===t.toLowerCase()); onChange({...data, tags: has ? sel.filter(x=>x.toLowerCase()!==t.toLowerCase()) : expMergeTags(sel,[t],knownTags)}); };
+            return (<>
+              {chips.length>0 && (
+                <div className="as-chips" role="group" aria-label="Tags" style={{marginBottom:".5rem"}}>
+                  {chips.map(t=>{ const on = sel.some(x=>x.toLowerCase()===t.toLowerCase()); return <button key={t} type="button" role="checkbox" aria-checked={on} className={"as-chip"+(on?" on":"")} style={{maxWidth:"100%",overflowWrap:"anywhere"}} onClick={()=>toggle(t)}>{on?"✓ ":""}{t}</button>; })}
+                </div>
+              )}
+              <div style={{display:"flex",gap:".4rem",alignItems:"center"}}>
+                <input id="ex-tag" style={{flex:1,minWidth:0}} value={data._tagText||""} maxLength={80} onChange={e=>f("_tagText",e.target.value)} onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); addTyped(); } }} placeholder="e.g. Kitchen remodel" />
+                <button type="button" className="btn btn-ghost btn-sm" disabled={!(data._tagText||"").trim()} style={{opacity:(data._tagText||"").trim()?1:.45}} onClick={addTyped}>Add tag</button>
+              </div>
+            </>); })()}
+        </div>
         <div className="field s2"><label>Notes</label><textarea value={data.notes||""} onChange={e=>f("notes",e.target.value)} placeholder="Invoice #, notes…" /></div>
         <ExpenseFileUpload
           userId={userId}
@@ -22376,10 +22426,10 @@ function yearReviewCsv({ year, items = [], projects = [] }) {
   const safe = v => { const t = String(v == null ? "" : v); return /^[=+\-@\t\r]/.test(t) ? "'" + t : t; };
   const q = v => { const t = String(v == null ? "" : v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   const lines = items.filter(e => yirYear(e.date) === String(year)).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
-  const linked = e => (e.project_id && projects.find(p => p.id === e.project_id)?.name) || e._assetName || "";
-  const rows = [["Date", "Type", "Description", "Category", "Vendor", "Linked to", "Notes", "Amount"]];
-  lines.forEach(e => rows.push([String(e.date || "").slice(0, 10), YIR_TYPE_LABEL[yirType(e)], safe(e.description), yirCat(e), safe(e.vendor), safe(linked(e)), safe(yirNote(e.notes)), Number(e.amount || 0).toFixed(2)]));
-  rows.push(["", "", "Total", "", "", "", "", lines.reduce((t, e) => t + Number(e.amount || 0), 0).toFixed(2)]);
+  const linked = e => [e.project_id && projects.find(p => p.id === e.project_id)?.name, e._assetName].filter(Boolean).join(" / ");
+  const rows = [["Date", "Type", "Description", "Category", "Vendor", "Linked to", "Payment method", "Link", "Tags", "Notes", "Amount"]];
+  lines.forEach(e => rows.push([String(e.date || "").slice(0, 10), YIR_TYPE_LABEL[yirType(e)], safe(e.description), yirCat(e), safe(e.vendor), safe(linked(e)), safe(e.payment_method), safe(e.link_url), safe(expTags(e).join("; ")), safe(yirNote(e.notes)), Number(e.amount || 0).toFixed(2)]));
+  rows.push(["", "", "Total", "", "", "", "", "", "", "", lines.reduce((t, e) => t + Number(e.amount || 0), 0).toFixed(2)]);
   return "﻿" + rows.map(r => r.map(q).join(",")).join("\r\n");
 }
 // One sentence that explains the busiest month, when one cost explains it.
@@ -23201,6 +23251,19 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const [catF, setCatF] = useState("All");
   const [sort, setSort] = useState("date_desc");
   const [typeF, setTypeF] = useState("All");       // All | expense | project | service | bill
+  const [assetF, setAssetF] = useState("All");     // All | an asset id
+  const [tagF, setTagF] = useState("All");         // All | a tag
+  const [selMode, setSelMode] = useState(false);
+  const [selIds, setSelIds] = useState(() => new Set());
+  const [bulkMode, setBulkMode] = useState(null);   // null | "add" | "remove"
+  const [bulkPick, setBulkPick] = useState([]);
+  const [bulkText, setBulkText] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const knownTags = useMemo(() => {
+    const m = new Map();
+    (expenses || []).forEach(e => expTags(e).forEach(t => { const k = t.toLowerCase(); const c = m.get(k); if (c) c.n++; else m.set(k, { t, n: 1 }); }));
+    return [...m.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t)).map(x => x.t);
+  }, [expenses]);
   const [yearSel, setYearSel] = useState("cur");   // "cur" (this calendar year) | "all" | "2026" ...
   const [reviewYear, setReviewYear] = useState(null);   // year shown in the year-in-review window
   const BANNER_KEY = `sw_yir_dismiss_${userId}`;
@@ -23263,7 +23326,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   }, [userId, propertyId, moneyReload]);
 
   // ── Expense CRUD
-  const EXPENSE_FIELDS = ["description","amount","date","category","vendor","notes","project_id","file_url","file_type"];
+  const EXPENSE_FIELDS = ["description","amount","date","category","vendor","notes","project_id","file_url","file_type","asset_id","contractor_id","link_url","payment_method","tags"];
   const pickExpense = (d) => Object.fromEntries(EXPENSE_FIELDS.filter(f => f in d).map(f => [f, d[f] ?? null]));
 
   const openNew = () => { setEditData({date:localISO()}); setEditId(null); setModal(true); };
@@ -23299,16 +23362,30 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     if(editData.amount!=="" && editData.amount!=null && Number(editData.amount) < 0) {
       toast("Amount can't be negative","error"); return;
     }
-    const payload = pickExpense(editData);
+    let payload = pickExpense(editData);
     if(!payload.project_id) payload.project_id = null;
     if(payload.amount!=="" && payload.amount!=null) payload.amount = Number(payload.amount);
+    if(payload.link_url) {
+      const lk = eiLink(payload.link_url);
+      if(!lk) { toast("That link is not a web address. Start it with https://","error"); return; }
+      payload.link_url = lk;
+    }
+    { const tl = expMergeTags(expTags(editData), expSplitTags(editData._tagText), knownTags);
+      if(tl.length) payload.tags = tl; else if(editId && Array.isArray(editData.tags)) payload.tags = null; else delete payload.tags; }
+    EXPENSE_DETAIL_KEYS.forEach(k => { if(k in payload) { if(payload[k]==="" || payload[k]==null) { if(editId) payload[k] = null; else delete payload[k]; } } });
+    const hadDetails = EXPENSE_DETAIL_KEYS.some(k => payload[k]!=null && payload[k]!=="");
+    const hasKeys = () => EXPENSE_DETAIL_KEYS.some(k => k in payload);
+    const withoutDetails = () => { const o = {...payload}; EXPENSE_DETAIL_KEYS.forEach(k => delete o[k]); return o; };
+    let lostDetails = false;
     if(editId) {
-      const {error} = await supabase.from("expenses").update(payload).eq("id",editId);
-      if(!error) { setExpenses(expenses.map(e=>e.id===editId?{...e,...payload,id:editId,user_id:userId}:e)); toast("Expense updated ✓"); }
+      let {error} = await supabase.from("expenses").update(payload).eq("id",editId);
+      if(error && hasKeys() && expenseDetailsMissing(error.message)) { payload = withoutDetails(); lostDetails = true; ({error} = await supabase.from("expenses").update(payload).eq("id",editId)); }
+      if(!error) { setExpenses(expenses.map(e=>e.id===editId?{...e,...payload,id:editId,user_id:userId}:e)); if(lostDetails && hadDetails) toast("Expense saved, but the asset, contractor, link, payment and tag details could not be saved yet.","error"); else toast("Expense updated ✓"); }
       else toast("Error saving — "+error.message,"error");
     } else {
-      const {data,error} = await supabase.from("expenses").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
-      if(!error&&data?.[0]) { setExpenses([...expenses,data[0]]); toast("Expense logged ✓"); }
+      let {data,error} = await supabase.from("expenses").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
+      if(error && hasKeys() && expenseDetailsMissing(error.message)) { payload = withoutDetails(); lostDetails = true; ({data,error} = await supabase.from("expenses").insert([{...payload,user_id:userId,property_id:propertyId}]).select()); }
+      if(!error&&data?.[0]) { setExpenses([...expenses,data[0]]); if(lostDetails && hadDetails) toast("Expense logged, but the asset, contractor, link, payment and tag details could not be saved yet.","error"); else toast("Expense logged ✓"); }
       else toast("Error adding — "+(error?.message||"unknown error"),"error");
     }
     setModal(false);
@@ -23470,7 +23547,9 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const { serviceAsExpenses, billsAsExpenses } = homeSpendParts({ serviceLogs, bills, utilities, assets: warranties });
 
   // Combine expenses + service log line items + utility bills for display
-  const allExpenseItems = [...expenses, ...serviceAsExpenses, ...billsAsExpenses];
+  const withAssetName = (e) => { if(!e.asset_id) return e; const a = warranties.find(w=>w.id===e.asset_id); return a ? {...e,_assetName:a.item} : e; };
+  const allExpenseItems = [...expenses.map(withAssetName), ...serviceAsExpenses, ...billsAsExpenses];
+  const assetIdOf = e => e._isServiceLog ? e._assetId : e.asset_id;
 
   const thisYear = allExpenseItems.filter(e=>e.date?.startsWith(String(yr)));
   const lastYear = allExpenseItems.filter(e=>e.date?.startsWith(String(yr-1)));
@@ -23502,7 +23581,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const scopedTrend = scopedUpkeepOnly ? pctChange(noFixed(scoped), noFixed(prevScoped)) : (prevScopedTotal > 0 ? ((scopedTotal - prevScopedTotal) / prevScopedTotal * 100).toFixed(0) : null);
   const isCurSel = selYear === String(yr);
   const chartYr = selYear === "all" ? yr : Number(selYear);
-  const pickYear = (y) => { setYearSel(y === String(yr) ? "cur" : y); setCatF("All"); setTypeF("All"); setMonthPref({}); };
+  const pickYear = (y) => { setYearSel(y === String(yr) ? "cur" : y); setCatF("All"); setTypeF("All"); setAssetF("All"); setTagF("All"); setMonthPref({}); };
   // Year in review: opens for the selected year; in January a banner offers last year's.
   const reviewSummary = reviewYear ? buildYearSummary({ year: reviewYear, items: allExpenseItems, tasks, serviceLogs, assets: warranties }) : null;
   const lastYearStr = String(yr - 1);
@@ -23556,7 +23635,11 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     service: { label:"Service", color:"var(--rust)", bg:"var(--rust-light)" },
     bill:    { label:"Bill",    color:"#B8861E",     bg:"#FBF3DE" },
   };
-  const catFiltered = catF==="All" ? scoped : scoped.filter(e=>catOf(e)===catF);
+  const assetOptions = (() => { const m = new Map(); scoped.forEach(e => { const id = assetIdOf(e); if(id && !m.has(id)) m.set(id, e._assetName || warranties.find(w=>w.id===id)?.item || "Removed asset"); }); return [...m.entries()].map(([id,name])=>({id,name})).sort((a,b)=>a.name.localeCompare(b.name)); })();
+  const assetScoped = assetF==="All" ? scoped : scoped.filter(e=>String(assetIdOf(e))===String(assetF));
+  const tagOptions = (() => { const m = new Map(); scoped.forEach(e => expTags(e).forEach(t => { const k = t.toLowerCase(); const c = m.get(k); if(c) c.n++; else m.set(k,{t,n:1}); })); if(tagF!=="All" && !m.has(tagF.toLowerCase())) m.set(tagF.toLowerCase(),{t:tagF,n:0}); return [...m.values()].sort((a,b)=>a.t.localeCompare(b.t)); })();
+  const tagScoped = tagF==="All" ? assetScoped : assetScoped.filter(e=>expTags(e).some(t=>t.toLowerCase()===tagF.toLowerCase()));
+  const catFiltered = catF==="All" ? tagScoped : tagScoped.filter(e=>catOf(e)===catF);
   const typeCounts = catFiltered.reduce((acc,e)=>{ const t=typeOf(e); acc[t]=(acc[t]||0)+1; return acc; },{});
   const typeTabs = ["expense","project","service","bill","fixed"].filter(t => typeCounts[t] > 0 || typeF===t);
   const filtered = typeF==="All" ? catFiltered : catFiltered.filter(e => typeOf(e)===typeF);
@@ -23569,6 +23652,44 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     return 0;
   });
   const filteredTotal = filtered.reduce((s,e)=>s+Number(e.amount||0),0);
+  const selectableShown = filtered.filter(e=>!e._isServiceLog && !e._isBill);
+  const selRows = expenses.filter(e=>selIds.has(e.id));
+  const selTagCounts = (() => { const m = new Map(); selRows.forEach(e => expTags(e).forEach(t => { const k=t.toLowerCase(); const c=m.get(k); if(c) c.n++; else m.set(k,{t,n:1}); })); return [...m.values()].sort((a,b)=>a.t.localeCompare(b.t)); })();
+  const toggleSel = (id) => setSelIds(prev => { const n = new Set(prev); if(n.has(id)) n.delete(id); else n.add(id); return n; });
+  const exitSel = () => { setSelMode(false); setSelIds(new Set()); };
+  useEffect(() => { setSelIds(new Set()); }, [tagF, assetF, catF, typeF, yearSel, view]);
+  const openBulk = (mode) => { setBulkPick([]); setBulkText(""); setBulkMode(mode); };
+  const bulkChosen = bulkMode==="add" ? expMergeTags(bulkPick, expSplitTags(bulkText), knownTags) : bulkPick;
+  const applyBulk = async () => {
+    if(!bulkChosen.length || !selRows.length || bulkBusy) return;
+    setBulkBusy(true);
+    const lower = new Set(bulkChosen.map(c=>c.toLowerCase()));
+    const next = new Map(); let full = 0;
+    selRows.forEach(e => {
+      const cur = expTags(e); let nt;
+      if(bulkMode==="add") { nt = expMergeTags(cur, bulkChosen, knownTags); if(nt.length===cur.length) { if(!bulkChosen.every(c=>cur.some(x=>x.toLowerCase()===c.toLowerCase()))) full++; return; } }
+      else { nt = cur.filter(x=>!lower.has(x.toLowerCase())); if(nt.length===cur.length) return; }
+      next.set(e.id, nt);
+    });
+    const groups = new Map();
+    next.forEach((tags,id) => { const k = JSON.stringify(tags); if(!groups.has(k)) groups.set(k,{tags,ids:[]}); groups.get(k).ids.push(id); });
+    const done = new Map(); let failed = false;
+    outer: for(const g of groups.values()) {
+      for(let i=0;i<g.ids.length;i+=100) {
+        const part = g.ids.slice(i,i+100);
+        const {error} = await supabase.from("expenses").update({tags:g.tags.length?g.tags:null}).in("id",part).eq("property_id",propertyId);
+        if(error) { failed = true; break outer; }
+        part.forEach(id => done.set(id,g.tags));
+      }
+    }
+    if(done.size) setExpenses(prev => (prev||[]).map(e => done.has(e.id) ? {...e, tags: done.get(e.id).length ? done.get(e.id) : null} : e));
+    setBulkBusy(false); setBulkMode(null);
+    if(failed) { toast(done.size ? `Changed ${done.size} of ${next.size} expenses, then it stopped. Try again.` : "Tags could not be saved. They may not be available yet.","error"); return; }
+    const label = bulkChosen.length===1 ? `"${bulkChosen[0]}"` : `${bulkChosen.length} tags`;
+    if(!next.size) toast(bulkMode==="add" ? (full ? "Those expenses already have 10 tags." : "They already have that tag.") : "None of the selected expenses had that tag.");
+    else toast((bulkMode==="add" ? `Added ${label} to ` : `Removed ${label} from `) + `${next.size} expense${next.size===1?"":"s"}${full?` (${full} already had 10 tags)`:""} ✓`);
+    exitSel();
+  };
 
   // Biggest single expense this year
   const biggestThisYear = scoped.reduce((max,e)=>Number(e.amount||0)>Number(max?.amount||0)?e:max, null);
@@ -23614,7 +23735,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   // The two most recent months start open; filters force everything open so a
   // result is never hidden inside a collapsed month.
   const recentKeys = new Set([...monthGroups].map(g=>g.key).filter(k=>k!=="nodate").sort().reverse().slice(0,2));
-  const monthForceOpen = catF!=="All" || typeF!=="All";
+  const monthForceOpen = catF!=="All" || typeF!=="All" || assetF!=="All" || tagF!=="All";
   const isMonthOpen = g => {
     if (g.flat || monthForceOpen) return true;
     if (monthPref[g.key]) return monthPref[g.key]==="open";
@@ -23638,8 +23759,11 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     // Bills and service logs always carry the same category, so repeating it
     // on every row is noise -- their type pill already says what they are.
     const showCat = !!e.category && !isBill && !isServiceLog;
+    const selectable = selMode && !isServiceLog && !isBill;
+    const isSel = selectable && selIds.has(e.id);
+    const eTags = (!isServiceLog && !isBill) ? expTags(e) : [];
     return (
-      <div key={e.id} className={"xr"+(dest?" xr-link":"")} onClick={dest?dest.action:undefined} title={dest?dest.title:undefined}>
+      <div key={e.id} className={"xr"+(dest&&!selMode?" xr-link":"")+(selMode?" xr-selmode":"")+(isSel?" xr-sel":"")} onClick={selMode?(selectable?()=>toggleSel(e.id):undefined):(dest?dest.action:undefined)} title={dest&&!selMode?dest.title:undefined}>
         <div className="xr-icon" style={{background:isServiceLog?"var(--rust-light)":isBill?"rgba(35,74,61,.08)":catColor+"22"}}>{isServiceLog?"⚙️":isBill?<span style={{color:"var(--pine)",display:"flex"}}><UtilIcon type={e._utype} size={20}/></span>:CAT_ICONS[e.category]||"🔧"}</div>
         <div className="xr-main">
           <div className="xr-title">{e.description}</div>
@@ -23648,19 +23772,35 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
             {e.vendor && <span>· {e.vendor}</span>}
             {proj && <span className="xr-ctx">· 🔨 {proj.name}</span>}
             {isServiceLog && e._assetName && <span className="xr-ctx">· {e._assetName}</span>}
+            {!isServiceLog && !isBill && e.asset_id && e._assetName && (onOpenAsset
+              ? <button type="button" className="xr-ctx xr-assetbtn" title={`Open ${e._assetName}`} onClick={ev=>{ev.stopPropagation();onOpenAsset(e.asset_id);}}>· {e._assetName}</button>
+              : <span className="xr-ctx">· {e._assetName}</span>)}
+            {!isServiceLog && !isBill && e.payment_method && <span>· {e.payment_method}</span>}
+            {!isServiceLog && !isBill && eiLink(e.link_url) && (
+              <button type="button" className="xr-clip" aria-label="Open link" title={e.link_url}
+                onClick={ev=>{ev.stopPropagation(); const u=eiLink(e.link_url); if(u) window.open(u,"_blank","noopener,noreferrer");}}><LinkIcon size={15}/></button>
+            )}
             {e.file_url && (
               <button type="button" className="xr-clip" aria-label="View receipt" title="View receipt"
                 onClick={ev=>{ev.stopPropagation(); if(isImage) setLightbox(e.file_url); else openStoredFile(e.file_url);}}><PaperclipIcon size={15}/></button>
             )}
           </div>
+          {eTags.length>0 && (
+            <div className="xr-taglist">
+              {eTags.slice(0,4).map(tg=><button key={tg} type="button" className="xr-tagchip" title={`Show only ${tg}`} onClick={ev=>{ev.stopPropagation(); if(!selMode) setTagF(tg);}}>{tg}</button>)}
+              {eTags.length>4 && <span className="xr-tagmore">+{eTags.length-4}</span>}
+            </div>
+          )}
         </div>
         <div className="xr-tags">
           {t!=="expense" && <span className="xr-pill" style={{background:tm.bg,color:tm.color}}>{tm.label}</span>}
           {showCat && <span className="xr-pill xr-cat">{e.category}</span>}
         </div>
-        <div className="xr-amt" onClick={dest?undefined:(ev=>ev.stopPropagation())}>
+        <div className="xr-amt" onClick={(dest||selMode)?undefined:(ev=>ev.stopPropagation())}>
           <div className="xr-amount">{fmt$(e.amount)}</div>
-          {dest ? (
+          {selMode ? (selectable ? (
+            <button type="button" className={"xr-box"+(isSel?" on":"")} role="checkbox" aria-checked={isSel} aria-label={`Select ${e.description}`} onClick={ev=>{ev.stopPropagation();toggleSel(e.id);}}>{isSel?"✓":""}</button>
+          ) : null) : dest ? (
             <span className="xr-go" aria-hidden="true">›</span>
           ) : (
             <div className="xr-actions">
@@ -23826,13 +23966,13 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
               <p>{expenses.length===0?"Start tracking your home costs to understand your true investment over time":"Nothing matches these filters"}</p>
               {expenses.length===0&&<button className="btn btn-primary" onClick={openNew}>＋ Log your first expense</button>}
               {expenses.length===0&&<button className="btn btn-ghost" onClick={()=>setImportOpen(true)}>Import from a spreadsheet</button>}
-              {expenses.length>0&&(catF!=="All"||typeF!=="All")&&<button className="btn btn-ghost" onClick={()=>{setCatF("All");setTypeF("All");}}>Clear filters</button>}
+              {expenses.length>0&&(catF!=="All"||typeF!=="All"||assetF!=="All"||tagF!=="All")&&<button className="btn btn-ghost" onClick={()=>{setCatF("All");setTypeF("All");setAssetF("All");setTagF("All");}}>Clear filters</button>}
             </div>
           ) : (
             <div>
               <div className="mpad" style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 1rem",marginBottom:".6rem",gap:".75rem"}}>
                 <span style={{fontSize:".8rem",color:"#6E665D",fontWeight:600}}>
-                  {filtered.length} item{filtered.length!==1?"s":""}{catF!=="All"?` · ${catF}`:""} · {fmt$(filteredTotal)}
+                  {filtered.length} item{filtered.length!==1?"s":""}{catF!=="All"?` · ${catF}`:""}{assetF!=="All"?` · ${(assetOptions.find(o=>String(o.id)===String(assetF))||{}).name||"Asset"}`:""}{tagF!=="All"?` · ${tagF}`:""} · {fmt$(filteredTotal)}
                   {groupByMonth && !monthForceOpen && monthGroups.length>1 && (
                     <button type="button" className="ag-toggle-all" style={{marginLeft:".75rem"}} onClick={()=>setAllMonths(!allMonthsOpen)}>{allMonthsOpen?"Collapse all":"Expand all"}</button>
                   )}
@@ -23845,6 +23985,23 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                   <option value="desc_az">A–Z</option>
                 </select>
               </div>
+              {(assetOptions.length>0 || tagOptions.length>0 || selectableShown.length>0) && (
+                <div className="mpad xr-filters">
+                  {assetOptions.length>0 && (
+                    <select className="xr-fsel" aria-label="Filter by asset" value={assetF} onChange={e=>setAssetF(e.target.value)}>
+                      <option value="All">All assets</option>
+                      {assetOptions.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+                    </select>
+                  )}
+                  {tagOptions.length>0 && (
+                    <select className="xr-fsel" aria-label="Filter by tag" value={tagF} onChange={e=>setTagF(e.target.value)}>
+                      <option value="All">All tags</option>
+                      {tagOptions.map(o=><option key={o.t} value={o.t}>{o.t} ({o.n})</option>)}
+                    </select>
+                  )}
+                  {selectableShown.length>0 && <button type="button" className="fc-link xr-selbtn" onClick={()=>selMode?exitSel():setSelMode(true)}>{selMode?"Cancel":"Select"}</button>}
+                </div>
+              )}
               {monthGroups.map(g => {
                 const open = isMonthOpen(g);
                 return (
@@ -24456,10 +24613,38 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         </div>
       )}
 
-      {importOpen && <ExpenseImportModal userId={userId} propertyId={propertyId} expenses={expenses} toast={toast} onClose={()=>setImportOpen(false)}
+      {selMode && (
+        <div className="xr-bar" role="region" aria-label="Bulk actions">
+          <span className="xr-bar-n">{selIds.size} selected</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={()=>setSelIds(new Set(selectableShown.map(e=>e.id)))}>All {selectableShown.length}</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!selIds.size} onClick={()=>openBulk("add")}>Add tag</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!selTagCounts.length} onClick={()=>openBulk("remove")}>Remove tag</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={exitSel}>Cancel</button>
+        </div>
+      )}
+      {bulkMode && (
+        <Modal title={(bulkMode==="add"?"Add a tag to ":"Remove a tag from ")+selRows.length+" expense"+(selRows.length===1?"":"s")} onClose={()=>{ if(!bulkBusy) setBulkMode(null); }}
+          footer={<div className="modal-footer"><button className="btn btn-ghost" onClick={()=>setBulkMode(null)} disabled={bulkBusy}>Cancel</button><button className="btn btn-primary" onClick={applyBulk} disabled={!bulkChosen.length||bulkBusy}>{bulkBusy?"Saving…":bulkMode==="add"?"Add tag":"Remove tag"}</button></div>}>
+          {bulkMode==="add" ? (<>
+            {knownTags.length>0 && (
+              <div className="as-chips" role="group" aria-label="Your tags" style={{marginBottom:".6rem"}}>
+                {knownTags.slice(0,20).map(t=>{ const on = bulkPick.some(x=>x.toLowerCase()===t.toLowerCase()); return <button key={t} type="button" role="checkbox" aria-checked={on} className={"as-chip"+(on?" on":"")} style={{maxWidth:"100%",overflowWrap:"anywhere"}} onClick={()=>setBulkPick(p=>on?p.filter(x=>x.toLowerCase()!==t.toLowerCase()):[...p,t])}>{on?"✓ ":""}{t}</button>; })}
+              </div>
+            )}
+            <div className="field"><label htmlFor="bulk-tag">{knownTags.length>0?"Or type a new tag":"Tag"}</label>
+              <input id="bulk-tag" value={bulkText} maxLength={80} onChange={e=>setBulkText(e.target.value)} onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); applyBulk(); } }} placeholder="e.g. Kitchen remodel" autoFocus />
+            </div>
+          </>) : (
+            <div className="as-chips" role="group" aria-label="Tags on these expenses">
+              {selTagCounts.map(o=>{ const on = bulkPick.some(x=>x.toLowerCase()===o.t.toLowerCase()); return <button key={o.t} type="button" role="checkbox" aria-checked={on} className={"as-chip"+(on?" on":"")} style={{maxWidth:"100%",overflowWrap:"anywhere"}} onClick={()=>setBulkPick(p=>on?p.filter(x=>x.toLowerCase()!==o.t.toLowerCase()):[...p,o.t])}>{on?"✓ ":""}{o.t} ({o.n})</button>; })}
+            </div>
+          )}
+        </Modal>
+      )}
+      {importOpen && <ExpenseImportModal userId={userId} propertyId={propertyId} expenses={expenses} assets={warranties} contractors={contractors} knownTags={knownTags} toast={toast} onClose={()=>setImportOpen(false)}
         onImported={rows=>{ setExpenses(prev=>[...(prev||[]),...rows]); if(yearSel!=="all" && rows.some(r=>String(r.date||"").slice(0,4)!==String(yr))) pickYear("all"); setView("expenses"); }}
         onUndone={ids=>setExpenses(prev=>(prev||[]).filter(e=>!ids.includes(e.id)))}/>}
-      {modal && <Modal title={editId?"Edit Expense":"Log Expense"} onClose={()=>{setModal(false);clearExpenseDraft();}} onSave={save}><ExpenseForm data={editData} onChange={setEditData} projects={projects} userId={userId} planData={planData} onUpgrade={onUpgrade} contractors={contractors}/></Modal>}
+      {modal && <Modal title={editId?"Edit Expense":"Log Expense"} onClose={()=>{setModal(false);clearExpenseDraft();}} onSave={save}><ExpenseForm data={editData} onChange={setEditData} projects={projects} userId={userId} planData={planData} onUpgrade={onUpgrade} contractors={contractors} assets={warranties} knownTags={knownTags}/></Modal>}
       {confirm && <Confirm message={"This expense will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
       {projectModal && <Modal title={projectEditId?"Edit Project":"New Project"} onClose={()=>setProjectModal(false)} onSave={saveProject}><ProjectForm data={projectEditData} onChange={setProjectEditData} userId={userId} contractors={contractors} homeValue={homeValue} planData={planData} onUpgrade={onUpgrade} propertyAddress={propertyAddress}/></Modal>}
       {projectConfirm && <Confirm message={"This project will be deleted. Expenses linked to it will remain but lose the project link. " + HOLD_NOTE} onConfirm={confirmDelProject} onCancel={()=>setProjectConfirm(null)}/>}
@@ -24480,10 +24665,67 @@ const EI_FIELDS = [
   { key: "date", label: "Date", words: ["date", "paid on", "paid date", "date paid", "purchase date", "transaction date", "posted", "posted date", "when", "day"] },
   { key: "amount", label: "Amount", words: ["amount", "cost", "total", "price", "paid", "spent", "debit", "charge", "payment", "sum"] },
   { key: "description", label: "Description", words: ["description", "item", "name", "memo", "details", "expense", "what", "title", "service", "purchase"] },
-  { key: "vendor", label: "Vendor or contractor", words: ["vendor", "contractor", "company", "payee", "store", "merchant", "paid to", "supplier", "business", "who"] },
+  { key: "vendor", label: "Vendor or contractor", words: ["vendor", "contractor", "company", "payee", "store", "merchant", "paid to", "supplier", "business", "who", "technician", "installer", "provider"] },
   { key: "category", label: "Category", words: ["category", "type", "kind", "trade", "class", "group"] },
+  { key: "asset", label: "Asset it belongs to", words: ["asset", "equipment", "appliance", "system", "unit", "applies to", "related to", "linked to", "item serviced"] },
+  { key: "payment", label: "Payment method", words: ["payment method", "payment type", "pay", "paid via", "form of payment", "method", "paid with", "paid by", "card", "pay type", "tender"] },
+  { key: "link", label: "Link (web address)", words: ["link", "url", "website", "web", "web address", "receipt link", "invoice link", "receipt url", "invoice url", "hyperlink"] },
+  { key: "tags", label: "Tags", words: ["tags", "tag", "labels", "label", "keywords"] },
   { key: "notes", label: "Notes", words: ["notes", "note", "comments", "comment", "invoice", "reference", "remarks"] },
 ];
+const EXPENSE_PAYMENT_METHODS = ["Card", "Cash", "Check", "Bank transfer", "Other"];
+// New optional columns on expenses (steadwell-expense-details.sql). Without that SQL step they are left out of saves.
+const EXPENSE_DETAIL_KEYS = ["asset_id", "contractor_id", "link_url", "payment_method", "tags"];
+const expenseDetailsMissing = (msg) => /asset_id|contractor_id|link_url|payment_method|tags|schema cache|column/i.test(String(msg || ""));
+// Tags on an expense: free text, up to 10, case-insensitive, reusing the spelling already used on the home.
+const EXP_TAG_MAX = 10;
+const expTags = (e) => Array.isArray(e && e.tags) ? e.tags.filter(t => typeof t === "string" && t) : [];
+const expCleanTag = (raw) => String(raw == null ? "" : raw).replace(/\s+/g, " ").replace(/^#+/, "").trim().slice(0, 40);
+const expSplitTags = (s) => String(s == null ? "" : s).split(/[,;|]/);
+function expMergeTags(base, extra, known) {
+  const out = [...(base || [])];
+  for (const raw of (extra || [])) {
+    const t = expCleanTag(raw);
+    if (!t || out.length >= EXP_TAG_MAX || out.some(x => x.toLowerCase() === t.toLowerCase())) continue;
+    out.push((known || []).find(k => k.toLowerCase() === t.toLowerCase()) || t);
+  }
+  return out;
+}
+// A web address someone typed or pasted. Returns the full address, or null when it is not one we can open.
+function eiLink(raw) {
+  let s = String(raw == null ? "" : raw).trim().replace(/^<|>$/g, "");
+  if (!s) return null;
+  if (!/^https?:\/\//i.test(s)) { if (/^(www\.|[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$))/i.test(s) && !/\s/.test(s)) s = "https://" + s; else return null; }
+  if (/\s/.test(s) || s.length > 2000) return null;
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) && u.hostname.includes(".") ? u.href : null; } catch { return null; }
+}
+function eiPayment(raw) {
+  const s = String(raw == null ? "" : raw).trim().toLowerCase();
+  if (!s) return null;
+  const exact = EXPENSE_PAYMENT_METHODS.find(m => m.toLowerCase() === s); if (exact) return exact;
+  if (/\bcash\b/.test(s)) return "Cash";
+  if (/\bch(e|ec)?c?k\b|cheque/.test(s)) return "Check";
+  if (/\b(ach|wire|transfer|zelle|venmo|paypal|cash ?app|bank|online|e-?check|direct)\b/.test(s)) return "Bank transfer";
+  if (/card|visa|master|amex|american express|discover|credit|debit|apple pay|google pay/.test(s)) return "Card";
+  return "Other";
+}
+const eiNameKey = (s) => eiNorm(s).replace(/\b(inc|llc|co|corp|company|ltd)\b/g, "").replace(/\s+/g, " ").trim();
+// Match a name from the file to an asset you already track: same name (or name with brand), else one clear partial match.
+function eiMatchAsset(raw, assets) {
+  const n = eiNameKey(raw); if (!n) return null;
+  const list = (assets || []).filter(a => a && a.item && !a.warranty_only);
+  const exact = list.filter(a => eiNameKey(a.item) === n || eiNameKey([a.brand, a.item].filter(Boolean).join(" ")) === n || eiNameKey([a.item, a.brand].filter(Boolean).join(" ")) === n);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
+  if (n.length < 4) return null;
+  const part = list.filter(a => { const m = eiNameKey(a.item); return m.length >= 4 && (m.includes(n) || n.includes(m)); });
+  return part.length === 1 ? part[0] : null;
+}
+function eiMatchContractor(raw, contractors) {
+  const n = eiNameKey(raw); if (!n) return null;
+  const hit = (contractors || []).filter(c => c && (eiNameKey(c.name) === n || (c.company && eiNameKey(c.company) === n)));
+  return hit.length === 1 ? hit[0] : null;
+}
 const EI_MONTHS = { jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12 };
 const EI_CAT_WORDS = [
   ["HVAC", /hvac|\bheat|furnace|a\/c|\bac\b|air cond|cooling/i], ["Plumbing", /plumb|water heater|drain|pipe|leak/i], ["Electrical", /electric|wiring|breaker|outlet/i],
@@ -24637,6 +24879,7 @@ function eiAutoMap(headers, dataRows, ncols) {
   const share = (vals, fn) => vals.length ? vals.filter(fn).length / vals.length : 0;
   if (map.date < 0) { let bc = -1, bs = 0.6; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const s = share(col(c), v => !!(eiDate(v, "mdy") || {}).iso); if (s > bs) { bs = s; bc = c; } } if (bc >= 0) { map.date = bc; used.add(bc); } }
   if (map.amount < 0) { let bc = -1, bs = 0.6; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const vals = col(c); if (!vals.length) continue; const s = share(vals, v => { const a = eiAmount(v); return !!(a && a.n != null) && !(typeof v === "string" && /^\d{4}$/.test(v.trim())); }); if (s > bs) { bs = s; bc = c; } } if (bc >= 0) { map.amount = bc; used.add(bc); } }
+  if (map.link < 0) { let bc = -1, bs = 0.6; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const vals = col(c); if (!vals.length) continue; const sc = share(vals, v => /^(https?:\/\/|www\.)/i.test(String(v).trim())); if (sc > bs) { bs = sc; bc = c; } } if (bc >= 0) { map.link = bc; used.add(bc); } }
   if (map.description < 0) { let bc = -1, bl = 0; for (let c = 0; c < ncols; c++) { if (used.has(c)) continue; const vals = col(c).map(String); if (!vals.length || share(vals, v => !!(eiAmount(v) || {}).n === true) > 0.5) continue; const avg = vals.reduce((s, v) => s + v.length, 0) / vals.length; if (avg > bl) { bl = avg; bc = c; } } if (bc >= 0) { map.description = bc; used.add(bc); } }
   return map;
 }
@@ -24676,8 +24919,10 @@ function eiBuild({ dataRows, map, order, negMode, existing, catMatch, nowYear })
     const rawDate = get(r, "date"), rawAmt = get(r, "amount");
     const text = (f, max) => String(get(r, f) == null ? "" : get(r, f)).trim().slice(0, max);
     let description = text("description", 200), vendor = text("vendor", 100), notes = text("notes", 2000), catRaw = text("category", 100);
+    const assetRaw = text("asset", 120), linkRaw = text("link", 2000), payRaw = text("payment", 60);
     if (!r.cells.some(c => String(c == null ? "" : c).trim() !== "")) continue;
-    const it = { no: r.no, date: "", amount: 0, description, vendor, notes, catRaw, status: "ok", reason: "" };
+    const it = { no: r.no, date: "", amount: 0, description, vendor, notes, catRaw, assetRaw, link: null, payment: eiPayment(payRaw), tags: expMergeTags([], expSplitTags(get(r, "tags"))), status: "ok", reason: "" };
+    if (linkRaw) { const lk = eiLink(linkRaw); if (lk) it.link = lk; else { it.linkBad = true; it.notes = (notes ? notes + "\n" : "") + "Link: " + linkRaw.slice(0, 300); } }
     const bad = (why) => { it.status = "bad"; it.reason = why; items.push(it); };
     if (/^(grand\s+)?(sub)?totals?\b/i.test(description || vendor) && (rawDate == null || String(rawDate).trim() === "")) { it.skip = true; bad("Looks like a total row"); continue; }
     const dt = eiDate(rawDate, order, nowYear);
@@ -24708,16 +24953,16 @@ const eiMoney = (n) => Number(n).toLocaleString("en-US", { style: "currency", cu
 const eiColLetter = (c) => { let s = "", n = c + 1; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 const EI_KEEP = "__keep__";
 function eiDownloadTemplate() {
-  const csv = "Date,Description,Amount,Category,Vendor,Notes\r\n2026-03-14,Replaced water heater,1450.00,Plumbing,Ace Plumbing,Invoice 2231\r\n2026-04-02,Lawn service,85.00,Landscaping,Green Thumb,\r\n";
+  const csv = "Date,Description,Amount,Category,Vendor,Notes,Tags\r\n2026-03-14,Replaced water heater,1450.00,Plumbing,Ace Plumbing,Invoice 2231,Rental; 2026 repairs\r\n2026-04-02,Lawn service,85.00,Landscaping,Green Thumb,,\r\n";
   const blob = new Blob([csv], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a"); a.href = url; a.download = "Steadwell expense import template.csv";
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone, onClose, toast }) {
+function ExpenseImportModal({ userId, propertyId, expenses, assets = [], contractors = [], knownTags = [], onImported, onUndone, onClose, toast }) {
   const cc = useContext(CustomCatsContext);
   const custom = cc?.list || [];
-  const [phase, setPhase] = useState("choose");   // choose, review, done
+  const [phase, setPhase] = useState("choose");   // choose, columns, review, done
   const [err, setErr] = useState("");
   const [reading, setReading] = useState(false);
   const [fileName, setFileName] = useState("");
@@ -24727,7 +24972,9 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
   const [map, setMap] = useState({});
   const [order, setOrder] = useState("mdy");
   const [negMode, setNegMode] = useState("skip");
-  const [showCols, setShowCols] = useState(false);
+  const [assetChoice, setAssetChoice] = useState({});
+  const [batchTags, setBatchTags] = useState("");
+  const [strippedDetails, setStrippedDetails] = useState(false);
   const [catChoice, setCatChoice] = useState({});
   const [dupPick, setDupPick] = useState({});
   const [saving, setSaving] = useState(false);
@@ -24736,6 +24983,8 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
   const [undoing, setUndoing] = useState(false);
   const fileRef = useRef(null);
   const aliveRef = useRef(true);
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 640);
+  useEffect(() => { const h = () => setNarrow(window.innerWidth < 640); window.addEventListener("resize", h); return () => window.removeEventListener("resize", h); }, []);
   useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
 
   const rows = sheets[sheetIdx]?.rows || [];
@@ -24749,7 +24998,7 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
     const n = sheet.rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
     const m = eiAutoMap(header ? sheet.rows[0].cells : null, body, n);
     const d = eiDetect(body, m);
-    setMap(m); setOrder(d.order); setNegMode(d.negMode); setCatChoice({}); setDupPick({}); setShowCols(false);
+    setMap(m); setOrder(d.order); setNegMode(d.negMode); setCatChoice({}); setDupPick({}); setAssetChoice({});
   };
   const firstRowIsHeading = (sheet) => !(sheet.rows[0]?.cells || []).some(v => { const d = eiDate(v, "mdy"); return d && d.iso; });
 
@@ -24792,7 +25041,7 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
       const header = firstRowIsHeading(list[first]);
       setSheets(list); setSheetIdx(first); setHasHeader(header); setFileName(pick.name);
       setup(list[first], header);
-      setPhase("review");
+      setPhase("columns");
     } catch (ex) {
       if (aliveRef.current) setErr("We could not read that file. If it is password protected or damaged, save a fresh copy as CSV and try again.");
     }
@@ -24822,6 +25071,28 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
     const all = [...seen.entries()].map(([k, v]) => ({ k, ...v }));
     return { matched: all.filter(x => x.match), unmatched: all.filter(x => !x.match) };
   }, [items, custom]);
+  // Asset names from the file, matched to the assets you track. Unmatched ones can be linked by hand or left alone.
+  const assetInfo = useMemo(() => {
+    const seen = new Map();
+    for (const it of items) {
+      if (it.status === "bad" || !it.assetRaw) continue;
+      const k = eiNameKey(it.assetRaw); if (!k) continue;
+      if (!seen.has(k)) seen.set(k, { k, raw: it.assetRaw, match: eiMatchAsset(it.assetRaw, assets), n: 0 });
+      seen.get(k).n++;
+    }
+    const all = [...seen.values()];
+    return { matched: all.filter(x => x.match), unmatched: all.filter(x => !x.match) };
+  }, [items, assets]);
+  const assetFor = (it) => {
+    if (!it.assetRaw) return null;
+    const k = eiNameKey(it.assetRaw);
+    const m = assetInfo.matched.find(x => x.k === k);
+    if (m) return m.match.id;
+    const ch = assetChoice[k];
+    return ch ? ch : null;
+  };
+  const contractorFor = (it) => { const c = it.vendor ? eiMatchContractor(it.vendor, contractors) : null; return c ? c.id : null; };
+  const contractorMatches = useMemo(() => new Set(items.filter(i => i.status !== "bad" && i.vendor && eiMatchContractor(i.vendor, contractors)).map(i => eiNameKey(i.vendor))).size, [items, contractors]);
   const choiceFor = (c) => catChoice[c.k] || eiGuessCategory(c.raw);
   const finalCategory = (it) => {
     if (!it.catRaw) return null;
@@ -24839,13 +25110,28 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
   const doImport = async () => {
     if (!canImport) return;
     setSaving(true); setProgress(0); setErr("");
-    const payload = chosen.map(it => ({
-      description: it.description, amount: it.amount, date: it.date, category: finalCategory(it),
-      vendor: it.vendor || null, notes: it.notes || null, user_id: userId, property_id: propertyId,
-    }));
-    const saved = []; let failed = false;
+    const payload = chosen.map(it => {
+      const row = { description: it.description, amount: it.amount, date: it.date, category: finalCategory(it), vendor: it.vendor || null, notes: it.notes || null, user_id: userId, property_id: propertyId };
+      const aid = assetFor(it), cid = contractorFor(it);
+      if (aid) row.asset_id = aid;
+      if (cid) row.contractor_id = cid;
+      if (it.link) row.link_url = it.link;
+      if (it.payment) row.payment_method = it.payment;
+      const tg = expMergeTags(expMergeTags([], expSplitTags(batchTags), knownTags), it.tags, knownTags);
+      if (tg.length) row.tags = tg;
+      return row;
+    });
+    const hasDetails = (r) => EXPENSE_DETAIL_KEYS.some(k => k in r);
+    const stripDetails = (r) => { const o = { ...r }; EXPENSE_DETAIL_KEYS.forEach(k => delete o[k]); return o; };
+    const saved = []; let failed = false, stripped = false;
     for (let i = 0; i < payload.length; i += 200) {
-      const { data, error } = await supabase.from("expenses").insert(payload.slice(i, i + 200)).select();
+      let part = payload.slice(i, i + 200);
+      if (stripped) part = part.map(stripDetails);
+      let { data, error } = await supabase.from("expenses").insert(part).select();
+      if ((error || !data) && !stripped && part.some(hasDetails) && expenseDetailsMissing(error?.message)) {
+        stripped = true; part = part.map(stripDetails);
+        ({ data, error } = await supabase.from("expenses").insert(part).select());
+      }
       if (error || !data) { failed = true; break; }
       saved.push(...data);
       if (aliveRef.current) setProgress(saved.length);
@@ -24855,7 +25141,7 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
     setSaving(false);
     if (failed && !saved.length) { setErr("Nothing was imported. Check your connection and try again."); return; }
     const sum = Math.round(saved.reduce((s, r) => s + Math.round(Number(r.amount) * 100), 0)) / 100;
-    setDone({ rows: saved, planned: payload.length, failed, sum });
+    setDone({ rows: saved, planned: payload.length, failed, sum, stripped });
     setPhase("done");
   };
 
@@ -24876,26 +25162,27 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
     onClose();
   };
 
-  const colOptions = Array.from({ length: ncols }, (_, c) => {
-    const head = headers && String(headers[c] == null ? "" : headers[c]).trim();
-    const sample = !head && dataRows[0] ? String(dataRows[0].cells[c] == null ? "" : dataRows[0].cells[c]).trim().slice(0, 20) : "";
-    return { c, label: `Column ${eiColLetter(c)}${head ? ": " + head.slice(0, 28) : sample ? " (" + sample + ")" : ""}` };
-  });
-  const colSelect = (key, label, required) => (
-    <div className="field" key={key}>
-      <label>{label}{required ? "" : " (optional)"}</label>
-      <select value={map[key] >= 0 ? map[key] : ""} onChange={e => setMap(m => ({ ...m, [key]: e.target.value === "" ? -1 : Number(e.target.value) }))}>
-        <option value="">{required ? "Choose a column" : "Not in my file"}</option>
-        {colOptions.map(o => <option key={o.c} value={o.c}>{o.label}</option>)}
-      </select>
-    </div>
-  );
+  const sampleRows = dataRows.slice(0, 5);
+  const checkRows = dataRows.slice(0, 30);
+  const dateOk = map.date >= 0 ? checkRows.filter(r => { const d = eiDate(r.cells[map.date], order); return d && d.iso; }).length : 0;
+  const dateFilled = map.date >= 0 ? checkRows.filter(r => String(r.cells[map.date] == null ? "" : r.cells[map.date]).trim() !== "").length : 0;
+  const amtOk = map.amount >= 0 ? checkRows.filter(r => { const a = eiAmount(r.cells[map.amount]); return a && a.n != null; }).length : 0;
+  const amtFilled = map.amount >= 0 ? checkRows.filter(r => String(r.cells[map.amount] == null ? "" : r.cells[map.amount]).trim() !== "").length : 0;
+  const fieldOfCol = (c) => { const f = EI_FIELDS.find(x => map[x.key] === c); return f ? f.key : ""; };
+  const setColField = (c, key) => setMap(m => { const n = { ...m }; EI_FIELDS.forEach(f => { if (n[f.key] === c) n[f.key] = -1; }); if (key) n[key] = c; return n; });
+  const colHead = (c) => { const h = headers && String(headers[c] == null ? "" : headers[c]).trim(); return h || `Column ${eiColLetter(c)}`; };
+  const assetName = (id) => (assets.find(a => a.id === id) || {}).item || "";
+  const detailsOn = chosen.some(i => i.assetRaw || i.link || i.payment || i.vendor);
 
   const footer = (
     <div className="modal-footer">
       {phase === "choose" && <button className="btn btn-ghost" onClick={onClose} disabled={reading}>Cancel</button>}
+      {phase === "columns" && <>
+        <button className="btn btn-ghost" onClick={() => { setPhase("choose"); setErr(""); }}>Back</button>
+        <button className="btn btn-primary" onClick={() => setPhase("review")} disabled={!mapped || tooMany}>Continue</button>
+      </>}
       {phase === "review" && <>
-        <button className="btn btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>
+        <button className="btn btn-ghost" onClick={() => setPhase("columns")} disabled={saving}>Back</button>
         <button className="btn btn-primary" onClick={doImport} disabled={!canImport}>
           {saving ? `Importing ${progress} of ${chosen.length}…` : chosen.length ? `Import ${chosen.length} expense${chosen.length === 1 ? "" : "s"}` : "Nothing to import"}
         </button>
@@ -24908,31 +25195,34 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
   );
 
   const shownBad = bad.slice(0, 30);
+  const stepLabel = phase === "columns" ? "Step 1 of 2: match your columns" : phase === "review" ? "Step 2 of 2: check and import" : "";
   return (
     <Modal title="Import expenses from a spreadsheet" onClose={() => { if (!saving && !reading && !undoing) onClose(); }} footer={footer}>
       <input ref={fileRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.ods,text/csv" style={{ display: "none" }} onChange={handleFile} />
+      {stepLabel && <p className="fc-quiet" style={{ marginTop: 0, fontWeight: 600 }}>{stepLabel}</p>}
       {phase === "choose" && (
         <div>
-          <p className="fc-lead">Bring in your past expenses all at once. Upload a CSV or Excel file with a row for each expense. You will check everything before it is saved, and you can undo the import afterwards.</p>
+          <p className="fc-lead">Bring in your past expenses all at once. Upload a CSV or Excel file with a row for each expense. Next you will choose which column holds what, then check everything before it is saved. You can undo the import afterwards.</p>
           <button type="button" className="fc-upload" onClick={() => fileRef.current?.click()} disabled={reading}>
             <span className="fc-upload-i" aria-hidden="true">{reading ? <span className="fc-spin" /> : <ExpenseImportIcon size={26} />}</span>
             <span className="fc-upload-t">{reading ? "Reading your file…" : "Choose your spreadsheet"}</span>
             <span className="fc-upload-s">{reading ? "One moment." : "CSV or Excel, up to 5 MB and 2,000 expenses"}</span>
           </button>
           <div role="status" aria-live="polite">{err && <p className="fc-err">{err}</p>}</div>
-          <p className="fc-quiet" style={{ marginTop: ".9rem" }}>Each row needs a <b>date</b> and an <b>amount</b>. A description, category, vendor and notes are a bonus. Column names do not need to match exactly. We match them for you and you can change any of them.</p>
+          <p className="fc-quiet" style={{ marginTop: ".9rem" }}>Each row needs a <b>date</b> and an <b>amount</b>. Description, category, vendor, asset, payment method, link and notes are optional.</p>
           <p className="fc-quiet">Leave out your mortgage, insurance and HOA payments if you track them under Fixed costs, since those post automatically. Utility bills belong under Utilities.</p>
           <button type="button" className="fc-link" onClick={eiDownloadTemplate}>Download a template</button>
         </div>
       )}
-      {phase === "review" && (
+
+      {phase === "columns" && (
         <div>
-          <p className="fc-quiet" style={{ marginTop: 0 }}><b>{fileName}</b>{sheets.length > 1 ? "" : `, ${dataRows.length} row${dataRows.length === 1 ? "" : "s"}`}. <button type="button" className="fc-link" style={{ minHeight: 0, padding: 0 }} onClick={() => { setPhase("choose"); setErr(""); }} disabled={saving}>Choose a different file</button></p>
+          <p className="fc-quiet"><b>{fileName}</b>, {dataRows.length} row{dataRows.length === 1 ? "" : "s"}. We matched what we could. Check each column and change it if needed. Choose "Don't import" for columns you do not want.</p>
           {sheets.length > 1 && (
             <div className="field" style={{ marginBottom: ".6rem" }}>
               <label>Which sheet has your expenses?</label>
-              <select value={sheetIdx} onChange={e => changeSheet(Number(e.target.value))} disabled={saving}>
-                {sheets.map((s, i) => <option key={i} value={i}>{s.name} ({s.rows.length} rows)</option>)}
+              <select value={sheetIdx} onChange={e => changeSheet(Number(e.target.value))}>
+                {sheets.map((sh, i) => <option key={i} value={i}>{sh.name} ({sh.rows.length} rows)</option>)}
               </select>
             </div>
           )}
@@ -24940,102 +25230,159 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
             <p className="fc-err" role="alert">This sheet has {dataRows.length.toLocaleString()} rows. We import up to {EI_MAX_ROWS.toLocaleString()} at a time. Split it into smaller files, for example one per year, and import them one after another.</p>
           ) : (<>
             <FcCheck checked={hasHeader} onChange={changeHeader} label="The first row is headings" help="Untick this if your first row is already an expense." />
-
-            {(() => {
-              const open = showCols || !mapped;
-              const found = EI_FIELDS.filter(f => map[f.key] >= 0).map(f => `${f.label} (column ${eiColLetter(map[f.key])})`);
-              return (<>
-                <div className="ir-head"><div className="ir-h">Your columns</div>
-                  {mapped && <button type="button" className="fc-link" onClick={() => setShowCols(v => !v)}>{open ? "Hide" : "Change columns"}</button>}
-                </div>
-                {!open && <p className="fc-quiet">We matched: {found.join(", ")}. Dates are read {order === "dmy" ? "day first (14/03/2026)" : "month first (03/14/2026)"}.</p>}
-                {open && (<>
-                  <div className="fg">
-                    {colSelect("date", "Date", true)}
-                    {colSelect("amount", "Amount", true)}
-                    {colSelect("description", "Description")}
-                    {colSelect("category", "Category")}
-                    {colSelect("vendor", "Vendor or contractor")}
-                    {colSelect("notes", "Notes")}
-                  </div>
-                  {map.date >= 0 && (
-                    <div className="field" style={{ marginTop: ".6rem" }}>
-                      <label>Dates are written as</label>
-                      <select value={order} onChange={e => setOrder(e.target.value)}>
-                        <option value="mdy">Month first (03/14/2026)</option>
-                        <option value="dmy">Day first (14/03/2026)</option>
+            {narrow ? (
+              <div className="ei-cols" role="group" aria-label="Your columns">
+                {Array.from({ length: ncols }, (_, c) => {
+                  const samples = sampleRows.slice(0, 3).map(r => { const v = r.cells[c]; const t = v == null ? "" : String(v).trim(); return t.length > 30 ? t.slice(0, 29) + "…" : t; }).filter(Boolean);
+                  return (
+                    <div key={c} className={"ei-col" + (fieldOfCol(c) ? " on" : "")}>
+                      <div className="ei-col-top"><span className="ei-colname">{hasHeader ? colHead(c) : `Column ${eiColLetter(c)}`}</span></div>
+                      <div className="ei-col-sample">{samples.length ? samples.join(" · ") : "(empty)"}</div>
+                      <select aria-label={`What is ${colHead(c)}?`} value={fieldOfCol(c)} onChange={e => setColField(c, e.target.value)}>
+                        <option value="">Don't import</option>
+                        {EI_FIELDS.map(f => <option key={f.key} value={f.key}>{f.label}{f.key === "date" || f.key === "amount" ? " (required)" : ""}</option>)}
                       </select>
                     </div>
-                  )}
-                </>)}
-                {negCount > 0 && (
-                  <div className="field" style={{ marginTop: ".6rem" }}>
-                    <label>Amounts below zero are</label>
-                    <select value={negMode} onChange={e => setNegMode(e.target.value)}>
-                      <option value="skip">Refunds or credits (skip them)</option>
-                      <option value="costs">My costs (skip the positive amounts instead)</option>
-                    </select>
-                  </div>
-                )}
-              </>);
-            })()}
-
-            {!mapped && <p className="fc-warn" style={{ marginTop: ".8rem" }}>Choose the date and amount columns to continue.</p>}
-
-            {mapped && (<>
-              <div className="ir-head"><div className="ir-h">What will be added</div></div>
-              <div className="fc-note" role="status">
-                {chosen.length === 0 ? <b>Nothing is ready to import yet.</b> : <><b>{chosen.length} expense{chosen.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(total)}</b>, from {fmtD(dates[0])}{dates[dates.length - 1] !== dates[0] ? ` to ${fmtD(dates[dates.length - 1])}` : ""}.</>}
-                {(dups.length > 0 || bad.length > 0) && <> {dups.length > 0 && (dups.length === 1 ? "1 looks like a duplicate. " : `${dups.length} look like duplicates. `)}{bad.length > 0 && `${bad.length} can't be imported.`}</>}
+                  );
+                })}
               </div>
-              {chosen.slice(0, 5).map(it => (
-                <div className="ir-row" key={it.no} style={{ fontSize: ".84rem", display: "flex", gap: ".6rem", justifyContent: "space-between" }}>
-                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{fmtD(it.date)} · {it.description}{finalCategory(it) ? ` · ${finalCategory(it)}` : ""}</span>
-                  <b style={{ flexShrink: 0 }}>{eiMoney(it.amount)}</b>
-                </div>
-              ))}
-              {chosen.length > 5 && <p className="fc-quiet">and {chosen.length - 5} more</p>}
+            ) : (
+            <div className="ei-scroll" role="region" aria-label="Preview of your file" tabIndex={0}>
+              <table className="ei-table">
+                <thead>
+                  <tr>{Array.from({ length: ncols }, (_, c) => (
+                    <th key={c} className={fieldOfCol(c) ? "on" : ""}>
+                      <div className="ei-colname">{hasHeader ? colHead(c) : `Column ${eiColLetter(c)}`}</div>
+                      <select aria-label={`What is ${colHead(c)}?`} value={fieldOfCol(c)} onChange={e => setColField(c, e.target.value)}>
+                        <option value="">Don't import</option>
+                        {EI_FIELDS.map(f => <option key={f.key} value={f.key}>{f.label}{f.key === "date" || f.key === "amount" ? " (required)" : ""}</option>)}
+                      </select>
+                    </th>
+                  ))}</tr>
+                </thead>
+                <tbody>
+                  {sampleRows.map(r => <tr key={r.no}>{Array.from({ length: ncols }, (_, c) => {
+                    const v = r.cells[c]; const t = v == null ? "" : String(v);
+                    return <td key={c} className={fieldOfCol(c) ? "on" : ""} title={t}>{t.length > 28 ? t.slice(0, 27) + "…" : t}</td>;
+                  })}</tr>)}
+                </tbody>
+              </table>
+            </div>
+            )}
+            {!narrow && <p className="fc-quiet">Showing the first {sampleRows.length} row{sampleRows.length === 1 ? "" : "s"}. Scroll sideways to see more columns.</p>}
 
-              {catInfo.unmatched.length > 0 && (<>
-                <div className="ir-head"><div className="ir-h">Categories we did not recognise</div></div>
-                <p className="fc-quiet">Pick where each should go. We made a guess for you.</p>
-                {catInfo.unmatched.slice(0, 40).map(c => (
-                  <div className="ir-row" key={c.k} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: ".6rem", alignItems: "center" }}>
-                    <span style={{ fontSize: ".86rem", overflow: "hidden", textOverflow: "ellipsis" }}><b>{c.raw}</b> <span style={{ color: "#6E665D" }}>({c.n})</span></span>
-                    <select aria-label={`Category for ${c.raw}`} value={choiceFor(c)} onChange={e => setCatChoice(p => ({ ...p, [c.k]: e.target.value }))}>
-                      <option value={EI_KEEP}>Keep “{c.raw.slice(0, 24)}” as written</option>
-                      {custom.length > 0 && <optgroup label="Your categories">{custom.map(x => <option key={x} value={x}>{x}</option>)}</optgroup>}
-                      {CATEGORY_GROUPS.map(g => <optgroup key={g.label} label={g.label}>{g.items.map(x => <option key={x} value={x}>{x}</option>)}</optgroup>)}
-                    </select>
-                  </div>
-                ))}
-                {catInfo.unmatched.length > 40 && <p className="fc-quiet">{catInfo.unmatched.length - 40} more names will use a guessed category.</p>}
-              </>)}
+            {!mapped && <p className="fc-warn" role="alert">Choose which column is the <b>Date</b> and which is the <b>Amount</b> to continue.</p>}
+            {map.date >= 0 && (
+              <div className="field" style={{ marginTop: ".6rem" }}>
+                <label>Dates are written as</label>
+                <select value={order} onChange={e => setOrder(e.target.value)}>
+                  <option value="mdy">Month first (03/14/2026)</option>
+                  <option value="dmy">Day first (14/03/2026)</option>
+                </select>
+              </div>
+            )}
+            {negCount > 0 && (
+              <div className="field" style={{ marginTop: ".6rem" }}>
+                <label>Amounts below zero are</label>
+                <select value={negMode} onChange={e => setNegMode(e.target.value)}>
+                  <option value="skip">Refunds or credits (skip them)</option>
+                  <option value="costs">My costs (skip the positive amounts instead)</option>
+                </select>
+              </div>
+            )}
+            {mapped && (
+              <div className="fc-note" role="status" style={{ marginTop: ".8rem" }}>
+                {dateOk === dateFilled ? <>All {dateFilled} dates we checked look right.</> : <>{dateOk} of the first {dateFilled} dates look right. {dateFilled - dateOk > 0 && "Check the date order above."}</>}
+                {" "}{amtOk === amtFilled ? <>All {amtFilled} amounts look right.</> : <>{amtOk} of the first {amtFilled} amounts look right.</>}
+              </div>
+            )}
+          </>)}
+        </div>
+      )}
 
-              {dups.length > 0 && (<>
-                <div className="ir-head"><div className="ir-h">Possible duplicates ({dups.length})</div>
-                  <div className="ir-bulk"><button type="button" className="fc-link" onClick={() => setDupPick(Object.fromEntries(dups.map(d => [d.no, true])))}>Add all</button><button type="button" className="fc-link" onClick={() => setDupPick({})}>None</button></div>
-                </div>
-                <p className="fc-quiet">Same date and amount as something you already have. These start unticked.</p>
-                {dups.slice(0, 50).map(d => (
-                  <div className="ir-row" key={d.no}>
-                    <FcCheck checked={!!dupPick[d.no]} onChange={v => setDupPick(p => ({ ...p, [d.no]: v }))} label={`${fmtD(d.date)}, ${d.description}, ${eiMoney(d.amount)}`} help={`Row ${d.no}. ${d.reason}.`} />
-                  </div>
-                ))}
-                {dups.length > 50 && <p className="fc-quiet">and {dups.length - 50} more. Use Add all if you want them.</p>}
-              </>)}
+      {phase === "review" && (
+        <div>
+          <p className="fc-quiet" style={{ marginTop: 0 }}>{chosen.length === 0 ? <b>Nothing is ready to import yet.</b> : <>Ready to add <b>{chosen.length} expense{chosen.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(total)}</b>, from {fmtD(dates[0])}{dates[dates.length - 1] !== dates[0] ? ` to ${fmtD(dates[dates.length - 1])}` : ""}.</>}
+            {(dups.length > 0 || bad.length > 0) && <> {dups.length > 0 && (dups.length === 1 ? "1 looks like a duplicate. " : `${dups.length} look like duplicates. `)}{bad.length > 0 && `${bad.length} can't be imported.`}</>}</p>
+          {chosen.slice(0, 5).map(it => {
+            const aid = assetFor(it);
+            return (
+              <div className="ir-row" key={it.no} style={{ fontSize: ".84rem", display: "flex", gap: ".6rem", justifyContent: "space-between" }}>
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{fmtD(it.date)} · {it.description}{finalCategory(it) ? ` · ${finalCategory(it)}` : ""}{aid ? ` · ${assetName(aid)}` : ""}{it.payment ? ` · ${it.payment}` : ""}</span>
+                <b style={{ flexShrink: 0 }}>{eiMoney(it.amount)}</b>
+              </div>
+            );
+          })}
+          {chosen.length > 5 && <p className="fc-quiet">and {chosen.length - 5} more</p>}
+          {detailsOn && (assetInfo.matched.length > 0 || contractorMatches > 0 || chosen.some(i => i.link)) && (
+            <p className="fc-quiet">
+              {assetInfo.matched.length > 0 && <>{assetInfo.matched.length} asset name{assetInfo.matched.length === 1 ? "" : "s"} matched to what you track. </>}
+              {contractorMatches > 0 && <>{contractorMatches} vendor{contractorMatches === 1 ? "" : "s"} matched to your saved contractors. </>}
+              {chosen.filter(i => i.link).length > 0 && <>{chosen.filter(i => i.link).length} link{chosen.filter(i => i.link).length === 1 ? "" : "s"} included. </>}
+            </p>
+          )}
+          {items.some(i => i.linkBad && i.status !== "bad") && <p className="fc-warn">Some links were not web addresses, so we kept them in Notes instead.</p>}
+          {chosen.some(i => i.tags && i.tags.length) && <p className="fc-quiet">{new Set(chosen.flatMap(i => (i.tags || []).map(t => t.toLowerCase()))).size} tag{new Set(chosen.flatMap(i => (i.tags || []).map(t => t.toLowerCase()))).size === 1 ? "" : "s"} found in your file.</p>}
+          <div className="field" style={{ marginTop: ".8rem" }}>
+            <label htmlFor="ei-batch-tags">Tag everything in this import <span style={{ fontWeight: 400, color: "#8A8178" }}>(optional)</span></label>
+            <input id="ei-batch-tags" value={batchTags} maxLength={120} onChange={e => setBatchTags(e.target.value)} placeholder="e.g. Imported from old spreadsheet" disabled={saving} />
+            <p className="fc-quiet" style={{ margin: ".3rem 0 0" }}>Separate tags with commas. You can find, rename or remove them later.</p>
+          </div>
 
-              {bad.length > 0 && (<>
-                <div className="ir-head"><div className="ir-h">Rows we skipped ({bad.length})</div></div>
-                {shownBad.map(b => <p className="fc-warn" key={b.no}>Row {b.no}: {b.reason}</p>)}
-                {bad.length > 30 && <p className="fc-quiet">and {bad.length - 30} more.</p>}
-                <p className="fc-quiet">Fix these in your file and import them again, or add them by hand.</p>
-              </>)}
-            </>)}
+          {assetInfo.unmatched.length > 0 && (<>
+            <div className="ir-head"><div className="ir-h">Assets we could not match</div></div>
+            <p className="fc-quiet">These names are not in your assets. Link each to one you track, or leave it unlinked.</p>
+            {assetInfo.unmatched.slice(0, 40).map(a => (
+              <div className="ir-row" key={a.k} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: ".6rem", alignItems: "center" }}>
+                <span style={{ fontSize: ".86rem", overflow: "hidden", textOverflow: "ellipsis" }}><b>{a.raw}</b> <span style={{ color: "#6E665D" }}>({a.n})</span></span>
+                <select aria-label={`Asset for ${a.raw}`} value={assetChoice[a.k] || ""} onChange={e => setAssetChoice(p => ({ ...p, [a.k]: e.target.value }))}>
+                  <option value="">Leave unlinked</option>
+                  {assets.filter(x => x.item && !x.warranty_only && !x.retired_at).map(x => <option key={x.id} value={x.id}>{x.item}{x.brand ? ` (${x.brand})` : ""}</option>)}
+                </select>
+              </div>
+            ))}
+            {assetInfo.unmatched.length > 40 && <p className="fc-quiet">{assetInfo.unmatched.length - 40} more names will be left unlinked.</p>}
+          </>)}
+
+          {catInfo.unmatched.length > 0 && (<>
+            <div className="ir-head"><div className="ir-h">Categories we did not recognise</div></div>
+            <p className="fc-quiet">Pick where each should go. We made a guess for you.</p>
+            {catInfo.unmatched.slice(0, 40).map(c => (
+              <div className="ir-row" key={c.k} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: ".6rem", alignItems: "center" }}>
+                <span style={{ fontSize: ".86rem", overflow: "hidden", textOverflow: "ellipsis" }}><b>{c.raw}</b> <span style={{ color: "#6E665D" }}>({c.n})</span></span>
+                <select aria-label={`Category for ${c.raw}`} value={choiceFor(c)} onChange={e => setCatChoice(p => ({ ...p, [c.k]: e.target.value }))}>
+                  <option value={EI_KEEP}>Keep “{c.raw.slice(0, 24)}” as written</option>
+                  {custom.length > 0 && <optgroup label="Your categories">{custom.map(x => <option key={x} value={x}>{x}</option>)}</optgroup>}
+                  {CATEGORY_GROUPS.map(g => <optgroup key={g.label} label={g.label}>{g.items.map(x => <option key={x} value={x}>{x}</option>)}</optgroup>)}
+                </select>
+              </div>
+            ))}
+            {catInfo.unmatched.length > 40 && <p className="fc-quiet">{catInfo.unmatched.length - 40} more names will use a guessed category.</p>}
+          </>)}
+
+          {dups.length > 0 && (<>
+            <div className="ir-head"><div className="ir-h">Possible duplicates ({dups.length})</div>
+              <div className="ir-bulk"><button type="button" className="fc-link" onClick={() => setDupPick(Object.fromEntries(dups.map(d => [d.no, true])))}>Add all</button><button type="button" className="fc-link" onClick={() => setDupPick({})}>None</button></div>
+            </div>
+            <p className="fc-quiet">Same date and amount as something you already have. These start unticked.</p>
+            {dups.slice(0, 50).map(d => (
+              <div className="ir-row" key={d.no}>
+                <FcCheck checked={!!dupPick[d.no]} onChange={v => setDupPick(p => ({ ...p, [d.no]: v }))} label={`${fmtD(d.date)}, ${d.description}, ${eiMoney(d.amount)}`} help={`Row ${d.no}. ${d.reason}.`} />
+              </div>
+            ))}
+            {dups.length > 50 && <p className="fc-quiet">and {dups.length - 50} more. Use Add all if you want them.</p>}
+          </>)}
+
+          {bad.length > 0 && (<>
+            <div className="ir-head"><div className="ir-h">Rows we skipped ({bad.length})</div></div>
+            {shownBad.map(b => <p className="fc-warn" key={b.no}>Row {b.no}: {b.reason}</p>)}
+            {bad.length > 30 && <p className="fc-quiet">and {bad.length - 30} more.</p>}
+            <p className="fc-quiet">Fix these in your file and import them again, or add them by hand.</p>
           </>)}
           <div role="status" aria-live="polite">{err && <p className="fc-err">{err}</p>}</div>
         </div>
       )}
+
       {phase === "done" && done && (
         <div>
           <p className="fc-lead" role="status">
@@ -25044,6 +25391,7 @@ function ExpenseImportModal({ userId, propertyId, expenses, onImported, onUndone
               : <>Imported <b>{done.rows.length} expense{done.rows.length === 1 ? "" : "s"}</b> totalling <b>{eiMoney(done.sum)}</b>.</>}
           </p>
           {done.failed && <p className="fc-warn">The rest were not saved. Run the same file again and the ones that went in are flagged as duplicates, so you can add just the missing ones.</p>}
+          {done.stripped && <p className="fc-warn">The expenses were saved, but their asset, contractor, link, payment and tag details could not be, because the database update for those has not been applied yet.</p>}
           <p className="fc-quiet">They are in your Expenses list now. Press Undo import to remove everything this import added.</p>
         </div>
       )}
@@ -25054,6 +25402,14 @@ function ExpenseImportIcon({ size = 18 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, verticalAlign: "middle" }}>
       <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" /><path d="M12 4v11" /><path d="M8 11l4 4 4-4" />
+    </svg>
+  );
+}
+
+function LinkIcon({ size = 15 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, verticalAlign: "middle" }}>
+      <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1" /><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
     </svg>
   );
 }
