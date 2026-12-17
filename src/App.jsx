@@ -1,4 +1,4 @@
-// Steadwell v517 — 2026-12-17
+// Steadwell v518 — 2026-12-17
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -23169,13 +23169,14 @@ function useProjectList(propertyId, visible, refresh = 0) {
   return { items, moved, rows, setRows, status, moveOff, reload: () => setTick(t => t + 1) };
 }
 
-function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTask, addNow, onAddOpened, tasks = [], projects = [], onOpenTask, onOpenProject }) {
+function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTask, addNow, onAddOpened, tasks = [], projects = [], onOpenTask, onOpenProject, homes = [], currentHome = null }) {
   const { items, moved, rows, setRows, status, reload } = list;
   const [edit, setEdit] = useState(null);         // item being added or edited
   const [tagText, setTagText] = useState("");
   const [tagPick, setTagPick] = useState(null);   // tag the list is filtered to
   const [showMoved, setShowMoved] = useState(true);
   const [removeId, setRemoveId] = useState(null);
+  const [printing, setPrinting] = useState(false);
   const busy = useRef(false);
   const once = async (fn) => { if (busy.current) return; busy.current = true; try { await fn(); } finally { busy.current = false; } };
 
@@ -23246,13 +23247,36 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
     const t = it.moved_id ? tasks.find(x => String(x.id) === it.moved_id) : null;
     return { kind: "task", word: "Task", record: t, state: t?.status, open: () => onOpenTask(t.id) };
   };
+  // Prints this home's list, or every home's when the account has more than one (a home the person only shares is printed alone).
+  const printList = async () => {
+    if (printing) return;
+    const owned = (homes || []).filter(h => h && h.id);
+    const all = owned.length >= 2 && owned.some(h => h.id === propertyId);
+    trackEvent("project_list_print", { homes: all ? owned.length : 1 });
+    if (!all) { openProjectListSheet(items.map(x => ({ ...x, property_id: propertyId })), { homes: [currentHome || { id: propertyId, label: "My Home", address: "" }] }); return; }
+    setPrinting(true);
+    let win = null;
+    try { win = window.open("", "_blank"); if (win) win.document.title = "Project list"; } catch { win = null; }
+    try {
+      const { data, error } = await supabase.from("project_list_items").select("*").in("property_id", owned.map(h => h.id)).is("moved_at", null);
+      if (error) throw error;
+      openProjectListSheet(data || [], { homes: owned, filterId: propertyId, win });
+    } catch (e) {
+      console.error("Project list print error:", e && e.message);
+      if (win) { try { win.close(); } catch { /* already closed */ } }
+      toast("Could not open the printable list. Try again.", "error");
+    } finally { setPrinting(false); }
+  };
   const formTags = edit ? [...new Set([...known, ...plistTags(edit)])].sort((a, b) => a.localeCompare(b)) : [];
   const toggleTag = (t) => setEdit({ ...edit, tags: plistTags(edit).includes(t) ? plistTags(edit).filter(x => x !== t) : plistAddTags(plistTags(edit), t, known) });
   const addTyped = () => { if (!tagText.trim()) return; setEdit({ ...edit, tags: plistAddTags(plistTags(edit), tagText, known) }); setTagText(""); };
 
   return (
     <div style={{ padding: "0 1rem 1.5rem", maxWidth: 760 }}>
-      <div style={{ fontSize: ".8rem", color: "#6E665D", lineHeight: 1.5 }}>Things to do later, with a target month. Turn one into a task or a project when you're ready.</div>
+      <div style={{ display: "flex", alignItems: "flex-start", gap: ".75rem", justifyContent: "space-between" }}>
+        <div style={{ fontSize: ".8rem", color: "#6E665D", lineHeight: 1.5 }}>Things to do later, with a target month. Turn one into a task or a project when you're ready.</div>
+        {items.length > 0 && <button type="button" className="btn btn-ghost btn-sm" style={{ flexShrink: 0 }} onClick={printList} disabled={printing} data-testid="plist-print">{printing ? "Opening…" : "Print"}</button>}
+      </div>
 
       {known.length > 0 && (
         <div className="as-chips" role="group" aria-label="Show one tag" style={{ marginTop: ".75rem" }}>
@@ -23353,7 +23377,7 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcOverrides={}, fcFailed=[], onFixedCostsChanged }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcOverrides={}, fcFailed=[], onFixedCostsChanged, allProfiles=[] }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [importOpen, setImportOpen] = useState(false);
@@ -24171,7 +24195,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
           PROJECTS VIEW — list + detail
       ══════════════════════════════════════════════════════════════ */}
       {view==="list" && (
-        <ProjectList list={plist} userId={userId} propertyId={propertyId} toast={toast} onMakeProject={makeProjectFromItem} onMakeTask={onMakeTaskFromList} addNow={listAdd} onAddOpened={()=>setListAdd(false)} tasks={tasks} projects={projects} onOpenTask={onOpenTask} onOpenProject={(id)=>{setView("projects");setSelectedProject(id);}}/>
+        <ProjectList list={plist} userId={userId} propertyId={propertyId} toast={toast} onMakeProject={makeProjectFromItem} onMakeTask={onMakeTaskFromList} addNow={listAdd} onAddOpened={()=>setListAdd(false)} tasks={tasks} projects={projects} onOpenTask={onOpenTask} onOpenProject={(id)=>{setView("projects");setSelectedProject(id);}} homes={(allProfiles||[]).filter(h=>!h._shared).map(h=>({id:h.id,label:homeShortName(h),address:h.address||""}))} currentHome={{id:propertyId,label:homeShortName(profile),address:profile?.address||propertyAddress||""}}/>
       )}
       {view==="projects" && (
         <div>
@@ -27453,6 +27477,104 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
     document.body.removeChild(a);
   }
   // Revoke after a short delay to allow the tab to load
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// ─── PRINTABLE PROJECT LIST ──────────────────────────────────────────────────
+// A one-page checklist of the project list, grouped by target month. Opens as its own page (same way the contractor
+// directory does) with a Print / Save as PDF button; the property, a tag, and whether to show details and tags are
+// chosen on that page. Everything typed by a person is HTML-escaped and the page's own script contains no user text:
+// headings are built with textContent from data attributes.
+function openProjectListSheet(items = [], opts = {}) {
+  const homes = Array.isArray(opts.homes) ? opts.homes.filter(h => h && h.id) : [];
+  const multi = homes.length >= 2;
+  const startId = multi && homes.some(h => h.id === opts.filterId) ? opts.filterId : "All";
+  const esc = s0 => String(s0 == null ? "" : s0).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  const key = s0 => String(s0 == null ? "" : s0).trim().toLowerCase();
+  const cmp = (a, b) => a.localeCompare(b, "en", { sensitivity: "base", numeric: true });
+  const homeOf = id => homes.find(h => h.id === id) || null;
+  const list = (items || []).filter(it => it && !it.moved_at && String(it.title || "").trim() && (!multi || homeOf(it.property_id)));
+  const tagsOf = it => (Array.isArray(it.tags) ? it.tags : []).map(t => String(t).replace(/\|/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean);
+  const tagMap = new Map();
+  list.forEach(it => tagsOf(it).forEach(t => { if (!tagMap.has(key(t))) tagMap.set(key(t), t); }));
+  const tagOptions = [...tagMap.entries()].sort((a, b) => cmp(a[1], b[1]));
+  const today = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  const monthLabel = d => d ? new Date(String(d).slice(0, 10) + "T00:00:00").toLocaleDateString("en-US", { month: "long", year: "numeric" }) : "No target date";
+
+  const rows = list.map(it => {
+    const tg = tagsOf(it);
+    const h = homeOf(it.property_id);
+    const title = String(it.title || "").trim();
+    const details = String(it.details || "").trim();
+    return '<tr class="it" data-home="' + esc(multi ? it.property_id : "") + '" data-homename="' + esc(h ? key(h.label) : "") + '" data-homelabel="' + esc(h ? h.label + (h.address ? " \u00b7 " + h.address : "") : "") + '" data-month="' + esc(String(it.target_date || "").slice(0, 7)) + '" data-mlabel="' + esc(monthLabel(it.target_date)) + '" data-name="' + esc(key(title)) + '" data-tags="' + esc("|" + tg.map(key).join("|") + "|") + '">' +
+      '<td class="bx"><span class="box"></span></td>' +
+      '<td class="who"><div class="nm">' + esc(title) + "</div>" + (details ? '<div class="dt">' + esc(details).replace(/\r?\n/g, "<br>") + "</div>" : "") + "</td>" +
+      '<td class="tg">' + tg.map(t => '<span class="tag">' + esc(t) + "</span>").join(" ") + "</td></tr>";
+  }).join("");
+
+  const single = !multi && homes[0] ? homes[0] : null;
+  const html = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    "<title>Project list</title><style>" +
+    "*{box-sizing:border-box;margin:0;padding:0}" +
+    "body{font-family:'Helvetica Neue',Arial,sans-serif;background:#F4EDDF;color:#2A2723;-webkit-print-color-adjust:exact;print-color-adjust:exact}" +
+    ".page{background:#fff;max-width:900px;margin:20px auto;border-radius:12px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,.08)}" +
+    ".top{background:#234A3D;color:#F4EDDF;padding:26px 32px 22px}" +
+    ".top h1{font-size:24px;font-weight:700;line-height:1.2}" +
+    ".top p{font-size:13px;color:rgba(244,237,223,.65);margin-top:6px}.top p.for{font-size:15px;font-weight:600;color:#F4EDDF}" +
+    ".bar{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:14px 32px;border-bottom:1px solid #EDE5D5;background:#FBF7EE;font-size:13px;color:#5A534B}" +
+    ".bar select{font:inherit;padding:5px 8px;border:1.5px solid #D9CFBF;border-radius:8px;background:#fff;margin-left:6px;max-width:220px}" +
+    ".bar label{display:flex;align-items:center;gap:6px}" +
+    ".bar button{margin-left:auto;background:#C16140;color:#fff;border:none;border-radius:8px;padding:9px 18px;font:inherit;font-weight:700;cursor:pointer}" +
+    ".body{padding:8px 32px 20px}" +
+    "table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.45}" +
+    "td{vertical-align:top;padding:10px 12px 10px 0;border-bottom:1px solid #EDE5D5}" +
+    ".bx{width:30px}.box{display:inline-block;width:15px;height:15px;border:1.6px solid #8A8178;border-radius:3px;margin-top:2px}" +
+    ".tg{width:30%}" +
+    ".nm{font-weight:700;color:#1F2A26}.dt{color:#5A534B;margin-top:3px;font-size:12.5px;overflow-wrap:anywhere}" +
+    ".tag{display:inline-block;background:#EEF1EE;color:#2F5A4A;border-radius:999px;padding:1px 9px;font-size:11px;margin:0 3px 3px 0}" +
+    "tr.gh td{padding:20px 0 6px;border-bottom:2px solid #E8E0D0;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#6E665D}" +
+    "tr.hh td{padding:24px 0 8px;border-bottom:3px solid #234A3D;font-size:16px;font-weight:700;color:#1F2A26}" +
+    "tr.it{page-break-inside:avoid}tr.gh,tr.hh{page-break-after:avoid}" +
+    "table.hidedt .dt{display:none}table.hidetg .tg,table.hidetg col.tg-col{display:none}" +
+    ".empty{padding:28px 4px;color:#8A8178;font-size:14px}" +
+    ".foot{padding:12px 32px 18px;font-size:11px;color:#A8A09A}" +
+    "@page{margin:14mm}" +
+    "@media print{body{background:#fff}.page{margin:0;border-radius:0;box-shadow:none;max-width:100%}.bar{display:none}.top{padding:0 0 12px;background:#fff;color:#1F2A26;border-bottom:3px solid #234A3D}.top p{color:#6E665D}.top p.for{color:#1F2A26}.body,.foot{padding-left:0;padding-right:0}}" +
+    "@media(max-width:700px){.top,.bar,.body,.foot{padding-left:16px;padding-right:16px}}" +
+    "</style></head><body><div class=\"page\">" +
+    '<div class="top"><h1>Project list</h1><p class="for" id="sw-for">' + (single ? esc(single.label + (single.address ? " \u00b7 " + single.address : "")) : "") + '</p><p id="sw-count" data-date="' + esc(today) + '"></p></div>' +
+    '<div class="bar">' +
+    (multi ? '<label>Property<select id="sw-prop"><option value="All" data-sub="All properties">All properties</option>' + homes.map(h => '<option value="' + esc(h.id) + '" data-sub="' + esc(h.label + (h.address ? " \u00b7 " + h.address : "")) + '"' + (h.id === startId ? " selected" : "") + ">" + esc(h.label) + "</option>").join("") + "</select></label>" : "") +
+    (tagOptions.length ? '<label>Tag<select id="sw-tag"><option value="All">All tags</option>' + tagOptions.map(([k, v]) => '<option value="' + esc(k) + '">' + esc(v) + "</option>").join("") + "</select></label>" : "") +
+    '<label><input type="checkbox" id="sw-dt" checked> Details</label>' +
+    (tagOptions.length ? '<label><input type="checkbox" id="sw-tg" checked> Tags</label>' : "") +
+    '<button type="button" id="sw-print">Print / Save as PDF</button></div>' +
+    '<div class="body"><table id="sw-tbl' + '" class="' + (tagOptions.length ? "" : "hidetg") + '"><colgroup><col style="width:30px"><col><col class="tg-col" style="width:30%"></colgroup><tbody>' + rows + "</tbody></table><div class=\"empty\" id=\"sw-empty\" style=\"display:none\">Nothing on the list yet.</div></div>" +
+    '<div class="foot">Kept in Steadwell &middot; trysteadwell.app</div></div>' +
+    "<script>(function(){var tb=document.querySelector('#sw-tbl tbody'),tbl=document.getElementById('sw-tbl'),rows=[].slice.call(tb.rows),ps=document.getElementById('sw-prop'),tg=document.getElementById('sw-tag'),cnt=document.getElementById('sw-count'),fr=document.getElementById('sw-for'),em=document.getElementById('sw-empty');" +
+    "function c(a,b){return a.localeCompare(b,'en',{sensitivity:'base',numeric:true});}" +
+    "function head(cls,text){var r=document.createElement('tr');r.className=cls;var d=document.createElement('td');d.colSpan=3;d.textContent=text;r.appendChild(d);return r;}" +
+    "function apply(){var id=ps?ps.value:'All',tag=tg?tg.value:'All',all=!!ps&&id==='All';" +
+    "var vis=rows.filter(function(r){return (id==='All'||r.dataset.home===id)&&(tag==='All'||(r.dataset.tags||'').indexOf('|'+tag+'|')>-1);});" +
+    "vis.sort(function(a,b){if(all){var h=c(a.dataset.homename,b.dataset.homename);if(h)return h;}var x=a.dataset.month||'9999',y=b.dataset.month||'9999';if(x!==y)return x<y?-1:1;return c(a.dataset.name,b.dataset.name);});" +
+    "while(tb.firstChild)tb.removeChild(tb.firstChild);var lh=null,lm=null;" +
+    "vis.forEach(function(r){if(all&&r.dataset.home!==lh){lh=r.dataset.home;lm=null;tb.appendChild(head('hh',r.dataset.homelabel));}if(r.dataset.month!==lm){lm=r.dataset.month;tb.appendChild(head('gh',r.dataset.mlabel));}tb.appendChild(r);});" +
+    "var n=vis.length;cnt.textContent=n+(n===1?' item':' items')+' \\u00b7 '+cnt.getAttribute('data-date');em.style.display=n?'none':'block';tbl.style.display=n?'':'none';" +
+    "if(ps)fr.textContent=ps.options[ps.selectedIndex].getAttribute('data-sub');}" +
+    "if(ps)ps.addEventListener('change',apply);if(tg)tg.addEventListener('change',apply);" +
+    "document.getElementById('sw-dt').addEventListener('change',function(e){tbl.classList.toggle('hidedt',!e.target.checked);});" +
+    "var tt=document.getElementById('sw-tg');if(tt)tt.addEventListener('change',function(e){tbl.classList.toggle('hidetg',!e.target.checked);});" +
+    "document.getElementById('sw-print').addEventListener('click',function(){window.print();});apply();})();<\/script>" +
+    "</body></html>";
+
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  if (opts.win && !opts.win.closed) { try { opts.win.location.href = url; } catch { opts.win.close(); } }
+  else {
+    const a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
@@ -33367,7 +33489,7 @@ export default function App() {
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} pendingListTask={pendingListTask} onClearPendingListTask={()=>setPendingListTask(null)} onListTaskSaved={async (itemId,taskId)=>{ const ok = await plistMarkMoved(itemId,"task",taskId); if(!ok) toast("Task created, but the item is still on your list. Remove it there.","error"); setPlistVersion(v=>v+1); }} onListTaskClosed={()=>setTab("expenses")} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} fcOverrides={fcInfo.overrides || {}} onFixedCostsChanged={runFixedPosting}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} fcOverrides={fcInfo.overrides || {}} onFixedCostsChanged={runFixedPosting} allProfiles={allProfiles}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
