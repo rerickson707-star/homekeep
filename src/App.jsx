@@ -1,4 +1,4 @@
-// Steadwell v518 — 2026-12-17
+// Steadwell v519 — 2026-12-17
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -28913,6 +28913,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
             onCheckout={onCheckout}
             onComplete={() => setShowSetup(false)}
             onDataRefresh={() => onSwitchProperty?.(propertyId)}
+            legacyAnswersOk={(allProfiles || []).filter(h => !h._shared).length <= 1}
           />
         </div>
       )}
@@ -44332,9 +44333,16 @@ function CostForecastWidget({ warranties, planData, onUpgrade }) {
 }
 
 
-function HomeSetupWizard({ existingAssets=[], existingTasks=[], profile, setProfile, toast, userId, planData, onComplete, onCheckout, onDataRefresh }) {
+function HomeSetupWizard({ existingAssets=[], existingTasks=[], profile, setProfile, toast, userId, planData, onComplete, onCheckout, onDataRefresh, legacyAnswersOk=false }) {
   const STEPS = ["HVAC","Water","Structure","Extras","Appliances","Review"];
-  const LS_KEY = `sw_wizard_${userId}`;
+  // v519: answers are saved per HOME. They used to be saved once per account
+  // (sw_wizard_<user>), so adding a second home opened the wizard with the first
+  // home's answers already ticked (a septic system, a pool...) and quietly
+  // generated items for a house that does not have them.
+  const LS_KEY = `sw_wizard2_${userId}_${profile?.id || "home"}`;
+  // Answers saved by the old versions belong to an unknown home. They are only
+  // picked up when the account has a single home, where they cannot be wrong.
+  const LEGACY_KEY = `sw_wizard_${userId}`;
 
   const [step, setStepRaw] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -44364,18 +44372,36 @@ function HomeSetupWizard({ existingAssets=[], existingTasks=[], profile, setProf
   };
 
   // Restore from localStorage on mount
-  const [A, setARaw] = useState(() => {
+  const [saved0] = useState(() => {
     try {
-      const saved = localStorage.getItem(LS_KEY);
-      const savedStep = localStorage.getItem(LS_KEY + "_step");
+      let saved = localStorage.getItem(LS_KEY);
+      let savedStep = localStorage.getItem(LS_KEY + "_step");
+      let legacy = false;
+      if (!saved && legacyAnswersOk) {
+        saved = localStorage.getItem(LEGACY_KEY);
+        savedStep = localStorage.getItem(LEGACY_KEY + "_step");
+        legacy = !!saved;
+      }
       if (saved) {
         const parsed = JSON.parse(saved);
+        if (legacy) { try { localStorage.setItem(LS_KEY, saved); } catch {} }
         if (savedStep) setTimeout(() => setStepRaw(Math.min(Number(savedStep), 4)), 0); // max step 4 (not review) so they re-confirm
         return {...DEFAULT_A, ...parsed};
       }
     } catch {}
-    return DEFAULT_A;
+    return null;
   });
+  const [A, setARaw] = useState(saved0 || DEFAULT_A);
+  // True while the answers on screen were filled in from an earlier visit, so the
+  // first step can say so and offer a blank start.
+  const hasAnswers = (a) => ["hvac","water","structure","extras","appliances"].some(sec =>
+    Object.values(a?.[sec] || {}).some(v => v !== null && v !== undefined && v !== ""));
+  const [prefilled, setPrefilled] = useState(() => !!saved0 && hasAnswers(saved0));
+  const startBlank = () => {
+    setARaw(DEFAULT_A);
+    try { localStorage.removeItem(LS_KEY); localStorage.removeItem(LS_KEY + "_step"); } catch {}
+    setPrefilled(false);
+  };
 
   const setA = (updater) => {
     setARaw(prev => {
@@ -44430,7 +44456,10 @@ function HomeSetupWizard({ existingAssets=[], existingTasks=[], profile, setProf
     // (or a hand-added "Replace HVAC filter") was creating an exact second
     // copy every time, since nothing here ever looked at existing tasks.
     result.tasks.forEach((t,i)    => tc[i] = !findDupTask(t));
-    result.projects.forEach((_,i) => pc[i] = true);
+    // v519: suggested projects start UNticked. They carry a budget and show up in
+    // Money > Projects, so they should only be added on purpose. (They used to be
+    // ticked, which also made a second wizard run add every one of them again.)
+    result.projects.forEach((_,i) => pc[i] = false);
     setAssetChecks(ac); setTaskChecks(tc); setProjectChecks(pc);
     const dr={};
     // Pre-fill "skip" (not "add_new") for every duplicate found — this is the
@@ -44672,6 +44701,15 @@ function HomeSetupWizard({ existingAssets=[], existingTasks=[], profile, setProf
       <Progress/><Wordmark/>
       <div className="setup-inner">
       <StepHeader stepNum={1} title="Heating & Cooling" hint="Tell us what climate systems you have. We'll create the right maintenance reminders."/>
+
+      {prefilled && (
+        <div data-testid="wiz-prefilled" style={{margin:"0 0 1.25rem",padding:".75rem .9rem",borderRadius:12,border:"1px solid rgba(244,237,223,.16)",background:"rgba(244,237,223,.06)",display:"flex",gap:".75rem",alignItems:"center",flexWrap:"wrap"}}>
+          <div style={{flex:"1 1 220px",fontSize:".78rem",lineHeight:1.5,color:"rgba(244,237,223,.75)"}}>
+            These answers were saved from your last setup of this home. Check every step and change anything that is not right, or start blank.
+          </div>
+          <button type="button" data-testid="wiz-startblank" onClick={startBlank} style={{background:"rgba(244,237,223,.1)",border:"none",borderRadius:8,color:"#F4EDDF",cursor:"pointer",fontFamily:"'Hanken Grotesk',sans-serif",fontSize:".74rem",fontWeight:700,padding:".4rem .8rem",flexShrink:0}}>Start blank</button>
+        </div>
+      )}
 
       <div>
         <div className="setup-label">Do you have central air conditioning or a heat pump?</div>
@@ -44993,7 +45031,7 @@ function HomeSetupWizard({ existingAssets=[], existingTasks=[], profile, setProf
       {
         key:"projects", label:"Project suggestions", count:selP.length, total:generated.projects.length,
         icon:"📋", sub:"Bigger work items with budgets",
-        hint: "Suggested projects based on your home's age. You can edit or delete these from the Money tab.",
+        hint: "Ideas based on your home's age and what you told us. None are selected. Tap any you want to track. You can edit or delete projects later from the Money tab.",
       },
     ];
 
