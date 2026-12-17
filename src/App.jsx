@@ -1,4 +1,4 @@
-// Steadwell v515 — 2026-12-17
+// Steadwell v516 — 2026-12-17
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -3764,6 +3764,10 @@ button.ad-row:hover,a.ad-row:hover{background:var(--cream)}
 .xr-box.on{background:var(--pine);border-color:var(--pine)}
 .xr-bar{position:sticky;bottom:.75rem;z-index:20;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.8rem 1rem 0;padding:.6rem .8rem;background:var(--white);border:1px solid var(--stone);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.14)}
 .xr-bar-n{font-weight:700;font-size:.85rem;margin-right:auto}
+.fcu-banner{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;background:var(--warn-bg);border:1px solid var(--stone);border-radius:14px;padding:.8rem 1rem;margin-bottom:.9rem}
+.fcu-item{padding:.5rem 0;border-top:1px solid var(--stone)}
+.fcu-from{display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:#6E665D;margin:.1rem 0 0 2.4rem}
+.fcu-from input{font:inherit;font-size:.82rem;padding:.25rem .45rem;border:1px solid var(--stone);border-radius:8px;min-height:0}
 .xr-assetbtn{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:underline dotted;min-height:0}
 .auth-invite{margin:0 0 1rem;padding:.7rem .85rem;border-radius:10px;background:#EAF2EE;border:1px solid rgba(35,74,61,.2);color:#234A3D;font-size:.84rem;line-height:1.5}
 .pp-lab{display:block;font-size:.8rem;font-weight:700;color:var(--dark);margin:1rem 0 .3rem}
@@ -20120,6 +20124,31 @@ function fcLikelyManual(r, expenses = [], today = localISO()) {
   return expenses.filter(e => !e.fixed_ref && !e.project_id && String(e.date || "") >= from && Math.abs(Number(e.amount || 0) - per) <= per * 0.02 &&
     words.some(w => [e.description, e.vendor, e.category].some(x => x && (String(x).toLowerCase().includes(w) || w.includes(String(x).toLowerCase())) && String(x).length >= 3)));
 }
+// v516: payments that came due earlier (by default since January) and are not in Expenses. A cost set up after its
+// payments started has none of them; this finds each missing month, never one that is already there (same cost, or the
+// typed-in version of the same kind), and never one still in the future.
+function fcCatchUpPlan({ rows = [], overrides = {}, expenses = [], today = localISO(), from, fromFor = {} }) {
+  const have = {}, haveKind = {};
+  expenses.forEach(e => {
+    if (!e.fixed_ref) return;
+    const d = String(e.date || "").slice(0, 10);
+    (have[e.fixed_ref] = have[e.fixed_ref] || []).push(d);
+    if (e.fixed_ref.includes(":fc:")) { const k = e.fixed_ref.split(":")[0]; (haveKind[k] = haveKind[k] || []).push(d); }
+  });
+  const items = [], needsDate = [];
+  for (const r of rows) {
+    if (!fcAutoOn(r, overrides) || r.in_escrow || !(Number(r.amount) > 0)) continue;
+    const hasDue = /^\d{4}-\d{2}-\d{2}$/.test(String(r.next_due || "").slice(0, 10));
+    if (r.frequency === "yearly" && !hasDue) { needsDate.push(r.name || fcKindOf(r).label); continue; }
+    const ref = fcRefOf(r);
+    const myFrom = fromFor[ref] || from;
+    const start = fcMaxIso(myFrom, r.ref ? "" : r.started_on);
+    const taken = new Set([...(have[ref] || []), ...(r.ref ? (haveKind[r.kind] || []) : [])].map(d => fcPeriodKey(d, r.frequency)));
+    const dates = fcDueDates(r, { start, after: null, today }).filter(d => !taken.has(fcPeriodKey(d, r.frequency)));
+    if (dates.length || fromFor[ref]) items.push({ r, ref, dates, amount: fcR2(Number(r.amount)), total: fcR2(dates.length * Number(r.amount)), from: myFrom });
+  }
+  return { items, needsDate };
+}
 // Check-ins: a few times a year, ask whether the fixed costs are still right.
 function fcCheckIns(rows, today = localISO()) {
   const y = today.slice(0, 4), mon = +today.slice(5, 7);
@@ -20165,6 +20194,87 @@ function FcCheckInCards({ items, propertyId, onAction }) {
         </div>
       ))}
     </div>
+  );
+}
+
+// v516: shows the missing earlier payments, lets the person tick, change the start date, then add them.
+function FcCatchUp({ rows = [], overrides = {}, expenses = [], setExpenses, userId, propertyId, toast, onDone }) {
+  const today = localISO();
+  const defFrom = today.slice(0, 4) + "-01-01";
+  const KEY = `sw_fc_cu_${propertyId}`;
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(defFrom);
+  const [fromFor, setFromFor] = useState({});
+  const [off, setOff] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [gone, setGone] = useState(() => { try { return localStorage.getItem(KEY); } catch { return null; } });
+  const basePlan = useMemo(() => fcCatchUpPlan({ rows, overrides, expenses, today, from: defFrom }), [rows, overrides, expenses, today]);
+  const plan = useMemo(() => open ? fcCatchUpPlan({ rows, overrides, expenses, today, from, fromFor }) : basePlan, [open, rows, overrides, expenses, today, from, fromFor, basePlan]);
+  const baseN = basePlan.items.reduce((s0, i) => s0 + i.dates.length, 0);
+  const baseTotal = fcR2(basePlan.items.reduce((s0, i) => s0 + i.total, 0));
+  const sig = `${basePlan.items.length}:${baseN}:${baseTotal}`;
+  const chosen = plan.items.filter(i => !off[i.ref] && i.dates.length);
+  const n = chosen.reduce((s0, i) => s0 + i.dates.length, 0);
+  const total = fcR2(chosen.reduce((s0, i) => s0 + i.total, 0));
+  const close = () => { if (!busy) { setOpen(false); setFrom(defFrom); setFromFor({}); setOff({}); } };
+  const apply = async () => {
+    if (!n || busy) return;
+    setBusy(true);
+    const added = [], failed = [];
+    for (const it of chosen) {
+      const r = it.r;
+      const payload = it.dates.map(d => ({ user_id: userId, property_id: propertyId, description: r.name || fcKindOf(r).label, amount: it.amount, date: d, category: FC_EXP_CAT[r.kind] || "Other", vendor: r.provider || null, notes: FC_AUTO_NOTE, fixed_ref: it.ref, fixed_period: d.slice(0, 7) }));
+      const res = await supabase.from("expenses").upsert(payload, { onConflict: "property_id,fixed_ref,fixed_period", ignoreDuplicates: true }).select();
+      if (res.error) { console.error("Fixed cost catch-up error:", res.error.message); failed.push(r.name || fcKindOf(r).label); continue; }
+      added.push(...(res.data || []));
+      const through = it.dates[it.dates.length - 1];
+      if (!r.ref && through && through > String(r.posted_through || "").slice(0, 10)) {
+        const { error: ptErr } = await supabase.from("fixed_costs").update({ posted_through: through }).eq("id", r.id);
+        if (ptErr) console.error("Fixed cost progress error:", ptErr.message);
+      }
+    }
+    if (added.length) setExpenses?.(prev => { const have = new Set((prev || []).map(e => e.id)); return [...added.filter(e => !have.has(e.id)), ...(prev || [])]; });
+    setBusy(false);
+    if (failed.length) toast(`${added.length ? "Added some payments, but could not" : "Could not"} add the payments for ${fcJoin(failed)}. Try again.`, "error");
+    else toast(`Added ${added.length} payment${added.length === 1 ? "" : "s"} (${fmt$(added.reduce((s0, e) => s0 + Number(e.amount || 0), 0))}) to your spending ✓`);
+    setOpen(false); setFrom(defFrom); setFromFor({}); setOff({});
+    onDone?.();
+  };
+  const hide = () => { try { localStorage.setItem(KEY, sig); } catch { /* storage unavailable */ } setGone(sig); };
+  return (
+    <>
+      {baseN > 0 && gone !== sig && (
+        <div role="status" data-testid="fc-catchup" className="fcu-banner">
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <div style={{ fontWeight: 700, fontSize: ".92rem" }}>{baseN} earlier fixed-cost payment{baseN === 1 ? " is" : "s are"} missing from your spending</div>
+            <div style={{ fontSize: ".82rem", color: "#5E574F", marginTop: 2 }}>{fmt$(baseTotal)} across {basePlan.items.length} cost{basePlan.items.length === 1 ? "" : "s"} came due since January, before they were set up here. Review them and add the ones that are right, so each month adds up.</div>
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={hide}>Not now</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpen(true)}>Review and add</button>
+        </div>
+      )}
+      {open && (
+        <Modal title="Add earlier payments" onClose={close}
+          footer={<div className="modal-footer"><button className="btn btn-ghost" onClick={close} disabled={busy}>Cancel</button><button className="btn btn-primary" onClick={apply} disabled={!n || busy}>{busy ? "Adding…" : n ? `Add ${n} payment${n === 1 ? "" : "s"} · ${fmt$(total)}` : "Nothing to add"}</button></div>}>
+          <p className="fc-quiet" style={{ marginTop: 0 }}>These payments came due earlier but are not in Expenses. Untick any that are not right, or change the date a cost started. Nothing is added until you press the button.</p>
+          <div className="field"><label htmlFor="fcu-from">Add payments from</label><input id="fcu-from" type="date" value={from} max={today} onChange={e => { if (e.target.value) { setFrom(e.target.value); setFromFor({}); } }} /></div>
+          {plan.items.length === 0 && <p className="fc-quiet">No earlier payments are missing from this date.</p>}
+          {plan.items.map(i => {
+            const t = fcKindOf(i.r);
+            const on = !off[i.ref];
+            const dl = i.dates;
+            const help = dl.length ? `${dl.length} payment${dl.length === 1 ? "" : "s"} of ${fmt$(i.amount)} · ${fcDayY(dl[0])}${dl.length > 1 ? " to " + fcDayY(dl[dl.length - 1]) : ""} · ${fmt$(i.total)}` : "No payments from that date";
+            return (
+              <div key={i.ref} className="fcu-item" data-testid="fcu-item">
+                <FcCheck checked={on} onChange={v => setOff(o => ({ ...o, [i.ref]: !v }))} label={i.r.name || t.label} help={help} />
+                <label className="fcu-from">From <input type="date" aria-label={`${i.r.name || t.label} from`} value={i.from} max={today} onChange={e => { if (e.target.value) setFromFor(f0 => ({ ...f0, [i.ref]: e.target.value })); }} /></label>
+              </div>
+            );
+          })}
+          {plan.needsDate.length > 0 && <p className="fc-quiet" style={{ marginBottom: 0 }}>Not included: {fcJoin(plan.needsDate)}. {plan.needsDate.length === 1 ? "It is a yearly cost" : "They are yearly costs"} with no due date, so Steadwell cannot tell when to add {plan.needsDate.length === 1 ? "it" : "them"}. Add the due date to the cost first.</p>}
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -20935,6 +21045,7 @@ function FixedCostsView({ userId, propertyId, planData, onUpgrade, toast, utilit
   return (
     <div className="ut-wrap">
       {fcReady && <FcFailedNote failed={fcFailed} onRetry={onCostsChanged} />}
+      {fcReady && loaded && <FcCatchUp rows={rows} overrides={overrides} expenses={expenses} setExpenses={setExpenses} userId={userId} propertyId={propertyId} toast={toast} onDone={onCostsChanged} />}
       {fcReady && <FcCheckInCards items={fcCheckIns(rows, today)} propertyId={propertyId} onAction={a => { if (a === "tax") { latestTax ? setScreen("tax") : openTax(null); } else if (a === "insurance") onOpenInsurance?.(); }} />}
       <div className="ut-sum" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: ".75rem", flexWrap: "wrap" }}>
         <div style={{ minWidth: 0, flex: "1 1 18rem" }}>
@@ -23239,7 +23350,7 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcFailed=[], onFixedCostsChanged }) {
+function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcOverrides={}, fcFailed=[], onFixedCostsChanged }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [importOpen, setImportOpen] = useState(false);
@@ -23629,7 +23740,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   // Filtered expense list — includes service log line items
   const typeOf = e => e._isBill ? "bill" : e._isServiceLog ? "service" : e.fixed_ref ? "fixed" : e.project_id ? "project" : "expense";
   const TYPE_META = {
-    fixed:   { label:"Fixed cost", color:"#4F5F57", bg:"#EEF1EE" },
+    fixed:   { label:"Fixed cost", color:"#FFFFFF", bg:"#4F6F62" },
     expense: { label:"Expense", color:"#6E665D",     bg:"var(--cream2)" },
     project: { label:"Project", color:"var(--pine)", bg:"rgba(35,74,61,.09)" },
     service: { label:"Service", color:"var(--rust)", bg:"var(--rust-light)" },
@@ -23729,7 +23840,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
         const [y, m] = k.split("-");
         label = `${MONTH_NAMES[Number(m)-1] || m} ${y}`;
       }
-      return { key:k, label, items, total: items.reduce((t,e)=>t+Number(e.amount||0),0) };
+      return { key:k, label, items, total: items.reduce((t,e)=>t+Number(e.amount||0),0), fixedTotal: items.reduce((t,e)=>t+(e.fixed_ref?Number(e.amount||0):0),0) };
     });
   })();
   // The two most recent months start open; filters force everything open so a
@@ -23762,9 +23873,12 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
     const selectable = selMode && !isServiceLog && !isBill;
     const isSel = selectable && selIds.has(e.id);
     const eTags = (!isServiceLog && !isBill) ? expTags(e) : [];
+    const isFixed = t === "fixed";
+    const fixedKind = isFixed ? String(e.fixed_ref || "").split(":")[0] : "";
+    const fixedTone = isFixed ? FC_ICON_TONE[(FC_KINDS[fixedKind] || FC_KINDS.other).seg] : null;
     return (
       <div key={e.id} className={"xr"+(dest&&!selMode?" xr-link":"")+(selMode?" xr-selmode":"")+(isSel?" xr-sel":"")} onClick={selMode?(selectable?()=>toggleSel(e.id):undefined):(dest?dest.action:undefined)} title={dest&&!selMode?dest.title:undefined}>
-        <div className="xr-icon" style={{background:isServiceLog?"var(--rust-light)":isBill?"rgba(35,74,61,.08)":catColor+"22"}}>{isServiceLog?"⚙️":isBill?<span style={{color:"var(--pine)",display:"flex"}}><UtilIcon type={e._utype} size={20}/></span>:CAT_ICONS[e.category]||"🔧"}</div>
+        <div className="xr-icon" style={{background:isFixed?fixedTone[0]:isServiceLog?"var(--rust-light)":isBill?"rgba(35,74,61,.08)":catColor+"22"}}>{isFixed?<span style={{color:fixedTone[1],display:"flex"}}><FcIcon kind={fixedKind} size={20}/></span>:isServiceLog?"⚙️":isBill?<span style={{color:"var(--pine)",display:"flex"}}><UtilIcon type={e._utype} size={20}/></span>:CAT_ICONS[e.category]||"🔧"}</div>
         <div className="xr-main">
           <div className="xr-title">{e.description}</div>
           <div className="xr-meta">
@@ -23775,6 +23889,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
             {!isServiceLog && !isBill && e.asset_id && e._assetName && (onOpenAsset
               ? <button type="button" className="xr-ctx xr-assetbtn" title={`Open ${e._assetName}`} onClick={ev=>{ev.stopPropagation();onOpenAsset(e.asset_id);}}>· {e._assetName}</button>
               : <span className="xr-ctx">· {e._assetName}</span>)}
+            {isFixed && <button type="button" className="xr-ctx xr-assetbtn" title="Open Fixed costs" onClick={ev=>{ev.stopPropagation(); if(!selMode) setView("fixed");}}>· Added from Fixed costs</button>}
             {!isServiceLog && !isBill && e.payment_method && <span>· {e.payment_method}</span>}
             {!isServiceLog && !isBill && eiLink(e.link_url) && (
               <button type="button" className="xr-clip" aria-label="Open link" title={e.link_url}
@@ -23856,6 +23971,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
           {fcReady && fcFailed.length > 0 && <div style={{margin:"0 1rem"}}><FcFailedNote failed={fcFailed} onRetry={onFixedCostsChanged}/></div>}
           {fcReady && fcRows.length > 0 && (
             <div style={{margin:"0 1rem"}}>
+              <FcCatchUp rows={fcRows} overrides={fcOverrides} expenses={expenses} setExpenses={setExpenses} userId={userId} propertyId={propertyId} toast={toast} onDone={onFixedCostsChanged} />
               <FcCheckInCards items={fcCheckIns(fcRows)} propertyId={propertyId} onAction={a => { if (a === "insurance") onOpenInsurance?.(); else { if (a === "tax") setFcPending("tax"); setView("fixed"); } }} />
             </div>
           )}
@@ -24011,7 +24127,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                         onClick={()=>setMonthPref(pr=>({...pr,[g.key]:open?"closed":"open"}))}>
                         <span className={"ag-chev"+(open?" open":"")} aria-hidden="true">{monthForceOpen?"":"›"}</span>
                         <span className="xm-name">{g.label}</span>
-                        <span className="xm-meta">{g.items.length} item{g.items.length!==1?"s":""}</span>
+                        <span className="xm-meta">{g.items.length} item{g.items.length!==1?"s":""}{g.fixedTotal>0?` · ${fmt$(g.fixedTotal)} fixed`:""}</span>
                         <span className="xm-total">{fmt$(g.total)}</span>
                       </button>
                     )}
@@ -32796,7 +32912,7 @@ export default function App() {
         fcRun.current.again = false;
         const res = await fcPostDue({ userId: uid0, propertyId: pid, profile, expenses: expensesRef.current });
         if (res.added && res.added.length) setExpenses(prev => { const have = new Set(prev.map(e => e.id)); return [...res.added.filter(e => !have.has(e.id)), ...prev]; });
-        setFcInfo({ ready: !!res.ready, rows: res.rows || [], failed: res.failed || [] });
+        setFcInfo({ ready: !!res.ready, rows: res.rows || [], overrides: res.overrides || {}, failed: res.failed || [] });
         if (res.added && res.added.length) expensesRef.current = [...res.added, ...expensesRef.current];
       } while (fcRun.current.again);
     } catch (err) { console.error("Fixed cost posting failed:", err && err.message); setFcInfo(prev => ({ ...prev, failed: ["your fixed costs"] })); }
@@ -33185,7 +33301,7 @@ export default function App() {
               <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} pendingListTask={pendingListTask} onClearPendingListTask={()=>setPendingListTask(null)} onListTaskSaved={async (itemId,taskId)=>{ const ok = await plistMarkMoved(itemId,"task",taskId); if(!ok) toast("Task created, but the item is still on your list. Remove it there.","error"); setPlistVersion(v=>v+1); }} onListTaskClosed={()=>setTab("expenses")} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} onFixedCostsChanged={runFixedPosting}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} fcOverrides={fcInfo.overrides || {}} onFixedCostsChanged={runFixedPosting}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
