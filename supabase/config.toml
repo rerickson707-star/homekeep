@@ -98,3 +98,8 @@ entrypoint = "./functions/agent-setup-save/index.ts"
 enabled = true
 verify_jwt = false
 entrypoint = "./functions/send-verify-email/index.ts"
+[functions.project-roi-research]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/project-roi-research/index.ts"
+
