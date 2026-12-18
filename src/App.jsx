@@ -1,4 +1,4 @@
-// Steadwell v519 — 2026-12-17
+// Steadwell v520 — 2026-12-18
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -7163,7 +7163,7 @@ function UserMenu({ user, profile, onSignOut, onFeedback, onExport, onPrivacySet
                 <button key={p.id} type="button" role="menuitem" className={"user-dd-item home"+(p.id===activePropertyId?" on":"")}
                   onClick={()=>{ setOpen(false); if (p.id !== activePropertyId) onSwitchProperty(p.id); }}>
                   <span>🏡</span>
-                  <span className="user-dd-home-name">{homeLabel(p)}{p._shared && <em> · shared</em>}</span>
+                  <span className="user-dd-home-name">{homeLabel(p)}{p._shared && <em style={{display:"block"}}>Shared · {accessLabel(p._role)}</em>}</span>
                   {p.id===activePropertyId && <span className="user-dd-check">✓</span>}
                 </button>
               ))}
@@ -7610,7 +7610,7 @@ function RecentlyDeletedCard({ session }) {
     </AcctCard>
   );
 }
-function AccountModal({ session, profile, setProfile, planData, toast, onClose, onUpgradeFlow, onCheckout, checkoutLoading, onSignOut, onExport, onFeedback, initialTab }) {
+function AccountModal({ session, profile, setProfile, planData, toast, onClose, onUpgradeFlow, onCheckout, checkoutLoading, onSignOut, onExport, onFeedback, initialTab, sharedHomes = [] }) {
   const catCtx = useContext(CustomCatsContext);
   const [acctTab, setAcctTab] = useState(initialTab || "profile");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -7838,6 +7838,20 @@ function AccountModal({ session, profile, setProfile, planData, toast, onClose, 
                 {memberSince && <div className="acct-ident-sub" style={{marginTop:".5rem"}}>{tenureLabel} · joined {memberSince.toLocaleDateString("en-US",{month:"long",day:"numeric",year:"numeric"})}</div>}
               </div>
             </div>
+
+            {sharedHomes.length > 0 && (
+              <AcctCard title="Shared homes" sub="Homes you use through an invite, and what you can do in each. Only the owner or an Admin can change this.">
+                {sharedHomes.map(h => (
+                  <div className="acct-row" key={h.id} data-testid="acct-shared-home" style={{marginBottom:".7rem"}}>
+                    <div className="acct-wrap" style={{flex:1}}>
+                      <div className="acct-val">{h.name || h.address?.split(",")[0] || "Shared home"}</div>
+                      <div className="acct-hint">{ACCESS_LEVELS.find(l => l.key === accessKey(h._role)).desc}</div>
+                    </div>
+                    <span className="acct-pill ok">{accessLabel(h._role)}</span>
+                  </div>
+                ))}
+              </AcctCard>
+            )}
 
             <AcctCard title="Your name" sub="Shown in your account menu and on shared home reports.">
               <NameAndPasswordSection profile={profile} setProfile={setProfile} userId={session?.user?.id} user={session?.user} toast={toast} part="name"/>
@@ -31669,7 +31683,7 @@ function PropertySwitcher({ allProfiles, activePropertyId, onSwitch, onAdd, plan
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontWeight:p.id===activePropertyId?600:400,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{shortAddr(p)}</div>
                 {p._shared
-                  ? <div style={{fontSize:".68rem",color:"var(--pine)",marginTop:1}}>Shared with you</div>
+                  ? <div style={{fontSize:".68rem",color:"var(--pine)",marginTop:1}}>Shared with you · {accessLabel(p._role)}</div>
                   : p.name && p.address && <div style={{fontSize:".7rem",color:"#9E9690",marginTop:1}}>{p.address.split(",")[0]}</div>
                 }
               </div>
@@ -33094,6 +33108,9 @@ export default function App() {
   const runFixedPosting = useCallback(async () => {
     const uid0 = session?.user?.id, pid = activePropertyId;
     if (!uid0 || !pid || !profile || profile.id !== pid || dataLoading) return;
+    // On a shared home only Full access people may add spending (the database refuses everyone else, including Admins who are not
+    // also members). Those people see fixed costs the manual way, without automatic posting, and the app makes no refused writes.
+    if (profile._shared && profile._role !== "full") { setFcInfo({ ready: false, rows: [] }); return; }
     if (fcRun.current) { fcRun.current.again = true; return; }
     fcRun.current = { again: false };
     try {
@@ -33549,6 +33566,7 @@ export default function App() {
         {showAccount && (
           <AccountModal
             initialTab={acctInitialTab}
+            sharedHomes={(allProfiles || []).filter(h => h._shared)}
             session={session}
             profile={profile}
             setProfile={setProfile}
