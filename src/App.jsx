@@ -1,4 +1,4 @@
-// Steadwell v520 — 2026-12-18
+// Steadwell v522 — 2026-12-20
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -8298,7 +8298,12 @@ function FeedbackModal({ user, userId, currentTab, onClose }) {
 
 // ─── CONTRACTOR PICKER ───────────────────────────────────────────────────────
 // Smart vendor field — autocompletes from saved contractors
-function ContractorPicker({ value, onChange, contractors=[], label="Contractor", placeholder }) {
+// Which home the pickers list contractors for. null = every saved contractor (an account with a single home).
+const ContractorScopeContext = createContext(null);
+function ContractorPicker({ value, onChange, contractors: allContractors=[], label="Contractor", placeholder }) {
+  // Contractors tagged to other homes are left out. The field is still free text, so a name can always be typed.
+  const scopeHome = useContext(ContractorScopeContext);
+  const contractors = useMemo(() => scopeHome ? allContractors.filter(c => servesHome(c, scopeHome)) : allContractors, [allContractors, scopeHome]);
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const hasSaved = contractors.length > 0;
@@ -26362,8 +26367,10 @@ const contractorNumbers = (c) => [
 // Which of the account's properties a contractor serves. all_properties is true unless the owner picks specific homes,
 // so a new property is covered automatically. A database without the columns (or an old row) reads as "all".
 const servesHome = (c, homeId) => !c || c.all_properties !== false || (Array.isArray(c.property_ids) && c.property_ids.includes(homeId));
+// A contractor tagged Emergency is listed first, with its number up front, in the app and in the directory.
+const crIsEmergency = (c) => expTags(c).some(t => t.toLowerCase() === "emergency") ? 1 : 0;
 const homesServed = (c, homes) => c && c.all_properties === false ? homes.filter(h => Array.isArray(c.property_ids) && c.property_ids.includes(h.id)) : homes;
-function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId=null, userId, planData, canAttach=false }) {
+function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId=null, userId, planData, canAttach=false, knownTags=[] }) {
   const f = (k,v) => onChange({...data,[k]:v});
   const extras = Array.isArray(data.extra_phones) ? data.extra_phones : [];
   const setExtra = (i,k,v) => onChange({...data, extra_phones: extras.map((p,j)=>j===i?{...p,[k]:v}:p)});
@@ -26428,6 +26435,22 @@ function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId
         <datalist id="cr-email-labels">{EMAIL_LABELS.map(l=><option key={l} value={l}/>)}</datalist>
       </div>
       <div className="field s2"><label>Website</label><input type="url" value={data.website||""} onChange={e=>f("website",e.target.value)} placeholder="https://…"/></div>
+      <div className="field s2"><label htmlFor="cr-tag">Tags <span style={{fontWeight:400,color:"#8A8178"}}>(optional)</span></label>
+        {(()=>{ const known = ["Emergency", ...knownTags.filter(t=>t.toLowerCase()!=="emergency")]; const sel = expTags(data);
+          const base = known.slice(0,12); const chips = [...base, ...sel.filter(t=>!base.some(k=>k.toLowerCase()===t.toLowerCase()))];
+          const addTyped = () => { if(!(data._tagText||"").trim()) return; onChange({...data, tags: expMergeTags(sel, expSplitTags(data._tagText), known), _tagText:""}); };
+          const toggle = (t) => { const has = sel.some(x=>x.toLowerCase()===t.toLowerCase()); onChange({...data, tags: has ? sel.filter(x=>x.toLowerCase()!==t.toLowerCase()) : expMergeTags(sel,[t],known)}); };
+          return (<>
+            <div className="as-chips" role="group" aria-label="Tags" style={{marginBottom:".5rem"}}>
+              {chips.map(t=>{ const on = sel.some(x=>x.toLowerCase()===t.toLowerCase()); return <button key={t} type="button" role="checkbox" aria-checked={on} className={"as-chip"+(on?" on":"")} style={{maxWidth:"100%",overflowWrap:"anywhere"}} onClick={()=>toggle(t)}>{on?"✓ ":""}{t}</button>; })}
+            </div>
+            <div style={{display:"flex",gap:".4rem",alignItems:"center"}}>
+              <input id="cr-tag" style={{flex:1,minWidth:0}} value={data._tagText||""} maxLength={80} onChange={e=>onChange({...data,_tagText:e.target.value})} onKeyDown={e=>{ if(e.key==="Enter"){ e.preventDefault(); addTyped(); } }} placeholder="e.g. Scheduled maintenance" />
+              <button type="button" className="btn btn-ghost btn-sm" disabled={!(data._tagText||"").trim()} style={{opacity:(data._tagText||"").trim()?1:.45}} onClick={addTyped}>Add tag</button>
+            </div>
+            <div style={{fontSize:".74rem",color:"#8A8178",marginTop:".4rem"}}>Tag a contractor Emergency and the directory lists it first, with its number up front.</div>
+          </>); })()}
+      </div>
       {homes.length >= 2 && (() => {
         const allP = data.all_properties !== false, ids = Array.isArray(data.property_ids) ? data.property_ids : [];
         const row = {display:"flex",alignItems:"flex-start",gap:".55rem",padding:".35rem 0",cursor:"pointer",fontWeight:500,fontSize:".86rem",color:"var(--dark)",textTransform:"none",letterSpacing:0};
@@ -26756,6 +26779,13 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
   const [confirm, setConfirm]     = useState(null);
   const [selected, setSelected]   = useState(null); // contractor id for detail view
   const [tradeF, setTradeF]       = useState("All");
+  const [tagF, setTagF]           = useState("All");
+  // Tags used on any contractor of the account, most used first.
+  const knownTags = useMemo(() => {
+    const m = new Map();
+    (contractors || []).forEach(c => expTags(c).forEach(t => { const k = t.toLowerCase(); const e = m.get(k); if (e) e.n++; else m.set(k, { t, n: 1 }); }));
+    return [...m.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t)).map(x => x.t);
+  }, [contractors]);
   const [search, setSearch]       = useState("");
   // Properties this account owns. With two or more, contractors can be tagged to the ones they serve.
   const homes = useMemo(() => (allProfiles || []).filter(h => !h._shared), [allProfiles]);
@@ -26823,6 +26853,12 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
       try { new URL(website); } catch { toast("Website doesn't look like a valid link","error"); return; }
     }
     const payload = {...editData, website: website || "", user_id:userId};
+    // Tags: a tag typed but not yet added still saves. Only sent when this contractor has tags (or already carries the column),
+    // so a plain save never depends on the column being there.
+    const tagList = expMergeTags(expTags(editData), expSplitTags(editData._tagText), ["Emergency", ...knownTags]);
+    delete payload._tagText;
+    const usesTags = tagList.length > 0 || "tags" in editData;
+    if (usesTags) payload.tags = tagList; else delete payload.tags;
     // Files are written after the contractor, so a database without the column still saves everything else.
     delete payload.attachments; delete payload._removedFiles; delete payload._addedFiles;
     const originalFiles = editId ? (contractors.find(c=>c.id===editId)?.attachments || []) : [];
@@ -26852,14 +26888,18 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
     if (usesPhoneExtras) { payload.phone_ext = ext || null; payload.extra_phones = extras; payload.extra_emails = mailsOut; payload.phone_label = phoneLabel || null; payload.email_label = emailLabel || null; }
     const stripExtras = (pl) => { const { phone_ext, extra_phones, extra_emails, phone_label, email_label, ...rest } = pl; return rest; };
     const stripProps = (pl) => { const { all_properties, property_ids, ...rest } = pl; return rest; };
-    const missingPhoneCols = (e) => /phone_ext|extra_phones|extra_emails|phone_label|email_label|all_properties|property_ids/.test(`${e?.message || ""} ${e?.details || ""}`);
+    const stripTags = (pl) => { const { tags, ...rest } = pl; return rest; };
+    const missingPhoneCols = (e) => /phone_ext|extra_phones|extra_emails|phone_label|email_label|all_properties|property_ids|tags/.test(`${e?.message || ""} ${e?.details || ""}`);
     // Full payload first; a database missing the newest columns still saves, dropping the property tags first (keeping the phone extras), then the extras too.
     const saveVariants = [payload];
-    if (usesProps) saveVariants.push(stripProps(payload));
-    if (usesPhoneExtras) saveVariants.push(stripExtras(stripProps(payload)));
+    const noTags = usesTags ? stripTags(payload) : payload;
+    if (usesTags) saveVariants.push(noTags);
+    if (usesProps) saveVariants.push(stripProps(noTags));
+    if (usesPhoneExtras) saveVariants.push(stripExtras(stripProps(noTags)));
     const lostProps = (v) => usesProps && !("all_properties" in v);
+    const lostTags = (v) => usesTags && !("tags" in v);
     const lostExtras = (v) => usesPhoneExtras && !("phone_ext" in v);
-    const savedMsg = (v, ok) => lostExtras(v) ? "Saved, but the labels, extension and extra numbers or emails could not be stored yet. Please try again soon." : lostProps(v) ? ok + ", but the property selection could not be stored yet" : ok;
+    const savedMsg = (v, ok) => lostExtras(v) ? "Saved, but the labels, extension and extra numbers or emails could not be stored yet. Please try again soon." : (lostTags(v) && lostProps(v)) ? ok + ", but the tags and property selection could not be stored yet" : lostProps(v) ? ok + ", but the property selection could not be stored yet" : lostTags(v) ? ok + ", but the tags could not be stored yet" : ok;
     if (editId) {
       let error = true, kept = payload;
       for (const v of saveVariants) {
@@ -26903,9 +26943,10 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
   const filtered = visible.filter(c=>{
     if (multi && propF !== "All" && !servesHome(c, propF)) return false;
     const tradeMatch = tradeF==="All" || c.trade===tradeF;
-    const searchMatch = !search || [c.name,c.company,c.trade].some(v=>v?.toLowerCase().includes(search.toLowerCase()));
-    return tradeMatch && searchMatch;
-  }).sort((a,b)=>String(a.name||"").localeCompare(String(b.name||""),"en",{sensitivity:"base",numeric:true}));
+    const tagMatch = tagF==="All" || expTags(c).some(t=>t.toLowerCase()===tagF.toLowerCase());
+    const searchMatch = !search || [c.name,c.company,c.trade,...expTags(c)].some(v=>v?.toLowerCase().includes(search.toLowerCase()));
+    return tradeMatch && tagMatch && searchMatch;
+  }).sort((a,b)=>(crIsEmergency(b)-crIsEmergency(a)) || String(a.name||"").localeCompare(String(b.name||""),"en",{sensitivity:"base",numeric:true}));
 
   // Detail view
   if (selected) {
@@ -26934,6 +26975,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
                 <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)"}}>{c.name}</div>
                 {c.company&&<div style={{fontSize:".8rem",color:"#7A7370",marginTop:2}}>{c.company}</div>}
                 {c.trade&&<div style={{fontSize:".75rem",fontWeight:600,color:"var(--pine)",marginTop:3}}>{c.trade}</div>}
+                {expTags(c).length>0&&<div style={{display:"flex",flexWrap:"wrap",gap:".3rem",marginTop:5}}>{expTags(c).map(t=><span key={t} style={t.toLowerCase()==="emergency"?{fontSize:".68rem",fontWeight:700,color:"#fff",background:"var(--red)",borderRadius:99,padding:".1rem .5rem"}:{fontSize:".68rem",fontWeight:600,color:"var(--pine)",background:"var(--cream)",border:"1px solid var(--stone)",borderRadius:99,padding:".1rem .5rem"}}>{t}</span>)}</div>}
               </div>
               <div style={{textAlign:"right",flexShrink:0}}>
                 {c.rating&&<div style={{fontSize:".78rem",color:"var(--pine)",fontWeight:700}}>{"●".repeat(c.rating)+"○".repeat(5-c.rating)}</div>}
@@ -27017,7 +27059,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
           </div>{/* /cr-detail */}
         </div>
         {confirm&&<Confirm message={`Remove ${c.name} from your rolodex? ${HOLD_NOTE}`} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
-        {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={closeModal} onSave={save}><ContractorForm userId={userId} planData={planData} canAttach={canAttach} data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
+        {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={closeModal} onSave={save}><ContractorForm userId={userId} planData={planData} canAttach={canAttach} data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId} knownTags={knownTags}/></Modal>}
       </div>
     );
   }
@@ -27065,6 +27107,15 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
           </div>
         )}
 
+        {/* Tag filter: only once a contractor has a tag */}
+        {knownTags.length>0&&(
+          <div className="toolbar" style={{marginBottom:".75rem"}} role="group" aria-label="Filter by tag">
+            {["All",...knownTags].map(t=>(
+              <button key={t} className={`chip ${tagF.toLowerCase()===t.toLowerCase()?"on":""}`} onClick={()=>setTagF(t)}>{t==="All"?"All tags":t}</button>
+            ))}
+          </div>
+        )}
+
         {/* Empty state */}
         {visible.length===0&&(
           <div className="empty" style={{padding:"3rem 1rem"}}>
@@ -27092,8 +27143,10 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontWeight:600,fontSize:".88rem",color:"var(--dark)",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{c.name}</div>
                 <div style={{fontSize:".73rem",color:"#7A7370",marginTop:2,display:"flex",gap:".4rem",alignItems:"center",flexWrap:"wrap"}}>
+                  {crIsEmergency(c)&&<span style={{fontWeight:700,color:"#fff",background:"var(--red)",borderRadius:99,padding:"0 .45rem",fontSize:".66rem",letterSpacing:".02em"}}>EMERGENCY</span>}
                   {c.trade&&<span style={{fontWeight:600,color:"var(--pine)"}}>{c.trade}</span>}
                   {c.company&&<span>{c.company}</span>}
+                  {expTags(c).filter(t=>t.toLowerCase()!=="emergency").slice(0,3).map(t=><span key={t} style={{color:"#8A8178"}}>#{t}</span>)}
                   {jobs.length>0&&<span>{jobs.length} job{jobs.length!==1?"s":""}</span>}
                   {canSeeFiles&&taskFileList(c).length>0&&<span>{taskFileList(c).length} file{taskFileList(c).length!==1?"s":""}</span>}
                   {multi&&c.all_properties===false&&<span style={{color:"#8A8178"}}>· {homesServed(c,homes).map(homeShortName).join(", ")||"No property"}</span>}
@@ -27116,7 +27169,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
         )}
       </div>
 
-      {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={closeModal} onSave={save}><ContractorForm userId={userId} planData={planData} canAttach={canAttach} data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId}/></Modal>}
+      {modal&&<Modal title={editId?"Edit Contractor":"Add Contractor"} onClose={closeModal} onSave={save}><ContractorForm userId={userId} planData={planData} canAttach={canAttach} data={editData} onChange={setEditData} homeTrades={homeTrades} homes={multi ? homes : []} defaultHomeId={propertyId} knownTags={knownTags}/></Modal>}
       {confirm&&<Confirm message={"Remove this contractor from your rolodex? " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
     </div>
   );
@@ -27611,14 +27664,19 @@ function openContractorDirectory(contractors = [], opts = {}) {
     const n = String(num || "").trim();
     if (!n) return "";
     const x = String(ext || "").trim();
-    return '<div class="ph">' + lbl(label) + '<span class="num">' + esc(n) + "</span>" + (x ? ' <span class="lbl">ext.&nbsp;' + esc(x) + "</span>" : "") + "</div>";
+    // A tappable number: on a phone it dials straight away.
+    return '<div class="ph">' + lbl(label) + '<a class="num" href="' + esc(phoneHref(n)) + '">' + esc(n) + "</a>" + (x ? ' <span class="lbl">ext.&nbsp;' + esc(x) + "</span>" : "") + "</div>";
   };
   const mailLine = (addr, label) => String(addr || "").trim() ? '<div class="ph">' + lbl(label) + '<span class="brk">' + esc(String(addr).trim()) + "</span></div>" : "";
 
   const list = [...(contractors || [])].filter(c => c && String(c.name || c.company || "").trim())
     .sort((a, b) => cmp(key(a.name || a.company), key(b.name || b.company)));
 
-  const rows = list.map(c => {
+  const tagsOf = c => arr(c.tags).filter(t => typeof t === "string" && t.trim());
+  const isEm = c => tagsOf(c).some(t => key(t) === "emergency");
+  // The group a contractor is listed under: Emergency first, else its first tag, else "Other contractors".
+  const grpOf = c => isEm(c) ? "Emergency" : (String(tagsOf(c)[0] || "").trim());
+  const rowOf = c => {
     const phones = [phoneLine(c.phone, c.phone_ext, c.phone_label), ...arr(c.extra_phones).map(p => phoneLine(p && p.number, p && p.ext, p && p.label))].filter(Boolean);
     const mails = [mailLine(c.email, c.email_label), ...arr(c.extra_emails).map(m => mailLine(m && m.email, m && m.label))].filter(Boolean);
     const site = String(c.website || "").trim().replace(/^https?:\/\//i, "").replace(/[\/?#].*$/, "");
@@ -27629,15 +27687,30 @@ function openContractorDirectory(contractors = [], opts = {}) {
     const everywhere = c.all_properties !== false;
     const served = multi ? (everywhere ? homes : homes.filter(h => arr(c.property_ids).includes(h.id))) : [];
     const servesTxt = everywhere ? "All properties" : (served.map(h => esc(h.label)).join(", ") || '<span class="none">&mdash;</span>');
-    return '<tr' + (multi ? ' data-all="' + (everywhere ? "1" : "0") + '" data-props="' + esc(served.map(h => h.id).join(" ")) + '"' : "") + ' data-name="' + esc(key(name || company)) + '" data-company="' + esc(key(company)) + '" data-trade="' + esc(key(c.trade)) + '">' +
+    return '<tr' + (isEm(c) ? ' class="em"' : "") + (multi ? ' data-all="' + (everywhere ? "1" : "0") + '" data-props="' + esc(served.map(h => h.id).join(" ")) + '"' : "") + ' data-name="' + esc(key(name || company)) + '" data-company="' + esc(key(company)) + '" data-trade="' + esc(key(c.trade)) + '">' +
       '<td class="who"><div class="nm">' + esc(name || company) + "</div>" + (showCompany ? '<div class="co">' + esc(company) + "</div>" : "") + "</td>" +
+      '<td class="phc">' + (phones.length ? phones.join("") : '<span class="none">&mdash;</span>') + "</td>" +
       "<td>" + (c.trade ? esc(c.trade) : '<span class="none">&mdash;</span>') + "</td>" +
       (multi ? '<td class="sv">' + servesTxt + "</td>" : "") +
-      "<td>" + (phones.length ? phones.join("") : '<span class="none">&mdash;</span>') + "</td>" +
       "<td>" + (mails.length ? mails.join("") : '<span class="none">&mdash;</span>') + "</td>" +
       '<td class="brk">' + (site ? esc(site) : '<span class="none">&mdash;</span>') + "</td>" +
       '<td class="nt">' + (notes ? esc(notes).replace(/\r?\n/g, "<br>") : "") + "</td></tr>";
-  }).join("");
+  };
+  // One <tbody> per group (a single one, without a heading, when nothing is tagged), so sorting and the property
+  // filter work inside each group and an emptied group hides its heading.
+  const groups = [];
+  list.forEach(c => {
+    const g = grpOf(c), k = key(g);
+    let e = groups.find(x => x.k === k);
+    if (!e) { e = { k, name: g, rows: [] }; groups.push(e); }
+    e.rows.push(rowOf(c));
+  });
+  const anyGroup = groups.some(g => g.k);
+  groups.sort((a, b) => (b.k === "emergency") - (a.k === "emergency") || (!a.k) - (!b.k) || cmp(a.k, b.k));
+  const bodies = groups.map(g => "<tbody" + (anyGroup ? ' class="g' + (g.k === "emergency" ? " gem" : "") + '"' : "") + ">" +
+    (anyGroup ? '<tr class="grp"><td colspan="8">' + (g.k === "emergency" ? "Emergency contacts" : g.k ? esc(g.name) : "Other contractors") + "</td></tr>" : "") +
+    g.rows.join("") + "</tbody>").join("");
+  const appUrl = JSON.stringify(typeof window !== "undefined" ? window.location.href : "").replace(/</g, "\\u003c");
 
   const today = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   const html = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -27656,31 +27729,35 @@ function openContractorDirectory(contractors = [], opts = {}) {
     "table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.45}" +
     "th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#8A8178;padding:12px 10px 8px 0;border-bottom:2px solid #E8E0D0}" +
     "td{vertical-align:top;padding:10px 12px 10px 0;border-bottom:1px solid #EDE5D5}" +
-    ".brk{overflow-wrap:anywhere}.num{white-space:nowrap}.ph+.ph{margin-top:3px}" +
-    ".c1{width:24%}.c2{width:13%}.c3{width:22%}.c4{width:25%}.c5{width:16%}.nt-col{display:none}table.shownotes .nt-col{display:table-column;width:22%}" +
+    ".brk{overflow-wrap:anywhere}.num{white-space:nowrap;font-weight:700;font-size:15px;color:#1F2A26;text-decoration:none}.ph+.ph{margin-top:3px}" +
+    ".c1{width:22%}.c2{width:13%}.c3{width:24%}.c4{width:24%}.c5{width:17%}.nt-col{display:none}table.shownotes .nt-col{display:table-column;width:22%}" +
     "tr{page-break-inside:avoid}" +
     ".nm{font-weight:700;color:#1F2A26}.co{color:#6E665D;font-size:12px;margin-top:1px}" +
     ".lbl{color:#8A8178;font-size:11px}.none{color:#C8C0B8}" +
     ".nt{display:none}table.shownotes .nt{display:table-cell}" +
     ".sv-col{display:none}.sv{display:none}table.showserves .sv-col{display:table-column;width:13%}table.showserves .sv{display:table-cell}.sv{color:#4A443D}" +
     ".foot{padding:12px 32px 18px;font-size:11px;color:#A8A09A}" +
+    "tr.grp td{padding:16px 0 6px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#234A3D;border-bottom:2px solid #234A3D}" +
+    "tbody.gem tr.grp td{color:#B3261E;border-bottom-color:#B3261E;font-size:14px}tr.em td{background:#FDF3F1}tr.em .num{font-size:18px}tr.grp{page-break-after:avoid}" +
+    ".bar .back{margin-left:0;background:#fff;color:#234A3D;border:1.5px solid #234A3D}" +
     "@page{size:landscape;margin:12mm}" +
     "@media print{body{background:#fff}.page{margin:0;border-radius:0;box-shadow:none;max-width:100%}.bar{display:none}thead{display:table-header-group}.top{padding:0 0 12px;background:#fff;color:#1F2A26;border-bottom:3px solid #234A3D}.top p{color:#6E665D}.top p.for{color:#1F2A26}.body,.foot{padding-left:0;padding-right:0}.body{padding-bottom:0}.foot{padding:6px 0 0}td{padding:7px 12px 7px 0}.page{overflow:visible}}" +
     "@media(max-width:700px){.top,.bar,.body,.foot{padding-left:16px;padding-right:16px}.body{overflow-x:auto}table{min-width:700px}}" +
     "</style></head><body><div class=\"page\">" +
     '<div class="top"><h1>Contractor directory</h1>' + (multi ? '<p class="for" id="sw-for"></p>' : "") + '<p id="sw-count" data-date="' + esc(today) + '">' + list.length + (list.length === 1 ? " contractor" : " contractors") + " &middot; " + esc(today) + "</p></div>" +
-    '<div class="bar"><label>Sort by<select id="sw-sort"><option value="name">Name</option><option value="company">Company</option><option value="trade">Trade</option></select></label>' +
+    '<div class="bar"><button type="button" id="sw-back" class="back">&larr; Back to Steadwell</button><label>Sort by<select id="sw-sort"><option value="name">Name</option><option value="company">Company</option><option value="trade">Trade</option></select></label>' +
     (multi ? '<label>Property<select id="sw-prop"><option value="All" data-sub="All properties">All properties</option>' + homes.map(h => '<option value="' + esc(h.id) + '" data-sub="' + esc(h.label + (h.address ? " \u00b7 " + h.address : "")) + '"' + (h.id === startId ? " selected" : "") + ">" + esc(h.label) + "</option>").join("") + "</select></label>" : "") +
     '<label><input type="checkbox" id="sw-notes"> Include notes</label><button type="button" id="sw-print">Print / Save as PDF</button></div>' +
-    '<div class="body"><table id="sw-tbl"><colgroup><col class="c1"><col class="c2">' + (multi ? '<col class="sv-col">' : "") + '<col class="c3"><col class="c4"><col class="c5"><col class="nt-col"></colgroup><thead><tr><th>Contractor</th><th>Trade</th>' + (multi ? '<th class="sv">Serves</th>' : "") + '<th>Phone</th><th>Email</th><th>Website</th><th class="nt">Notes</th></tr></thead><tbody>' + rows + "</tbody></table></div>" +
+    '<div class="body"><table id="sw-tbl"><colgroup><col class="c1"><col class="c3"><col class="c2">' + (multi ? '<col class="sv-col">' : "") + '<col class="c4"><col class="c5"><col class="nt-col"></colgroup><thead><tr><th>Contractor</th><th>Phone</th><th>Trade</th>' + (multi ? '<th class="sv">Serves</th>' : "") + '<th>Email</th><th>Website</th><th class="nt">Notes</th></tr></thead>' + bodies + "</table></div>" +
     '<div class="foot">Kept in Steadwell &middot; trysteadwell.app</div></div>' +
-    "<script>(function(){var tb=document.querySelector('#sw-tbl tbody'),sel=document.getElementById('sw-sort');" +
+    "<script>(function(){var tbs=[].slice.call(document.querySelectorAll('#sw-tbl tbody')),sel=document.getElementById('sw-sort'),APP=" + appUrl + ";" +
+    "document.getElementById('sw-back').addEventListener('click',function(){try{if(window.opener&&!window.opener.closed)window.opener.focus();}catch(e){}window.close();if(APP)setTimeout(function(){location.href=APP;},300);});" +
     "function c(a,b){return a.localeCompare(b,'en',{sensitivity:'base',numeric:true});}" +
-    "sel.addEventListener('change',function(){var by=sel.value,r=[].slice.call(tb.rows);" +
+    "sel.addEventListener('change',function(){var by=sel.value;tbs.forEach(function(tb){var r=[].slice.call(tb.querySelectorAll('tr[data-name]'));" +
     "r.sort(function(a,b){var x=a.dataset[by]||'',y=b.dataset[by]||'';if(!x&&!y)return c(a.dataset.name,b.dataset.name);if(!x)return 1;if(!y)return -1;return c(x,y)||c(a.dataset.name,b.dataset.name);});" +
-    "r.forEach(function(x){tb.appendChild(x);});});" +
+    "r.forEach(function(x){tb.appendChild(x);});});});" +
     (multi ? "var ps=document.getElementById('sw-prop'),tbl=document.getElementById('sw-tbl'),cnt=document.getElementById('sw-count'),fr=document.getElementById('sw-for');" +
-      "function apply(){var id=ps.value,n=0;[].slice.call(tb.rows).forEach(function(r){var ok=id==='All'||r.dataset.all==='1'||(' '+(r.dataset.props||'')+' ').indexOf(' '+id+' ')>-1;r.style.display=ok?'':'none';if(ok)n++;});" +
+      "function apply(){var id=ps.value,n=0;tbs.forEach(function(tb){var k=0;[].slice.call(tb.querySelectorAll('tr[data-name]')).forEach(function(r){var ok=id==='All'||r.dataset.all==='1'||(' '+(r.dataset.props||'')+' ').indexOf(' '+id+' ')>-1;r.style.display=ok?'':'none';if(ok){n++;k++;}});var g=tb.querySelector('tr.grp');if(g)g.style.display=k?'':'none';});" +
       "tbl.classList.toggle('showserves',id==='All');fr.textContent=ps.options[ps.selectedIndex].getAttribute('data-sub');cnt.textContent=n+(n===1?' contractor':' contractors')+' \u00b7 '+cnt.getAttribute('data-date');}" +
       "ps.addEventListener('change',apply);apply();" : "") +
     "document.getElementById('sw-notes').addEventListener('change',function(e){document.getElementById('sw-tbl').classList.toggle('shownotes',e.target.checked);});" +
@@ -27688,10 +27765,12 @@ function openContractorDirectory(contractors = [], opts = {}) {
     "</body></html>";
 
   // Blob URL, the same way the home report is delivered (works on mobile Safari without popup permission).
+  // The new page keeps its link back to this one (rel="opener", since browsers now treat target=_blank as noopener): the page is
+  // ours and same-origin. Its Back to Steadwell button closes the tab, or loads the app again if the browser will not close it.
   const blob = new Blob([html], { type: "text/html;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.href = url; a.target = "_blank"; a.rel = "opener";
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
@@ -29992,8 +30071,8 @@ function ExportModal({ tasks, warranties, expenses, serviceLogs, projects, contr
     {
       name: "Contractors",
       count: contractors.length,
-      cols: ["name","company","trade","phone_label","phone","phone_ext","other_numbers","email_label","email","other_emails","website","rating","would_hire_again","notes"],
-      data: contractors.map(c => ({ ...c, other_numbers: extraPhonesOf(c).map(p => [p.label, p.number, p.ext ? `ext. ${p.ext}` : ""].filter(Boolean).join(" ")).join("; "), other_emails: extraEmailsOf(c).map(e => [e.label, e.email].filter(Boolean).join(" ")).join("; ") })),
+      cols: ["name","company","trade","tags","phone_label","phone","phone_ext","other_numbers","email_label","email","other_emails","website","rating","would_hire_again","notes"],
+      data: contractors.map(c => ({ ...c, tags: expTags(c).join("; "), other_numbers: extraPhonesOf(c).map(p => [p.label, p.number, p.ext ? `ext. ${p.ext}` : ""].filter(Boolean).join(" ")).join("; "), other_emails: extraEmailsOf(c).map(e => [e.label, e.email].filter(Boolean).join(" ")).join("; ") })),
     },
   ];
 
@@ -33092,6 +33171,12 @@ export default function App() {
       remove: (name) => persist(list.filter(x => x !== name)),
     };
   }, [profile, accessLevel, tasks, expenses, contractors]);
+  // Contractor pickers list only the contractors that serve the home on screen. Applies when the account owns 2+ homes
+  // or the home was shared with the person; a one-home account sees everyone, as before.
+  const contractorScope = useMemo(() => {
+    const owned = (allProfiles || []).filter(h => !h._shared);
+    return (profile?._shared || owned.length >= 2) ? (activePropertyId || null) : null;
+  }, [allProfiles, profile?._shared, activePropertyId]);
   // "Manage your categories in settings" (from any category menu) opens My Account on the Categories section.
   useEffect(() => {
     const h = (e) => { setAcctInitialTab(e?.detail?.tab || null); setShowAccount(true); };
@@ -33334,6 +33419,7 @@ export default function App() {
     <AppErrorBoundary>
       <style>{CSS}</style>
       <CustomCatsContext.Provider value={customCatsApi}>
+      <ContractorScopeContext.Provider value={contractorScope}>
       <div className={"app"+(showSetup?" app-nosb":"")}>
         {/* ── Header ── */}
         <header className="hdr" role="banner">
@@ -33617,6 +33703,7 @@ export default function App() {
         {inspOpen && <InspectionImportModal userId={uid} propertyId={activePropertyId} warranties={warranties} setWarranties={setWarranties} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>{setInspOpen(false);setShowUpgrade(true);}} onClose={()=>setInspOpen(false)} onImported={()=>setDocsVersion(v=>v+1)} toast={toast}/>}
         {showUpgrade && <UpgradeModal onClose={()=>setShowUpgrade(false)} onCheckout={startCheckout} checkoutLoading={checkoutLoading} postSetup={showUpgrade === "post-setup"} />}
       </div>
+      </ContractorScopeContext.Provider>
       </CustomCatsContext.Provider>
     </AppErrorBoundary>
   );
