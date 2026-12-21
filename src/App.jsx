@@ -1,4 +1,4 @@
-// Steadwell v522 — 2026-12-20
+// Steadwell v523 — 2026-12-20
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -27143,7 +27143,7 @@ function ContractorRolodex({ userId, contractors, setContractors, serviceLogs, t
               <div style={{flex:1,minWidth:0}}>
                 <div style={{fontWeight:600,fontSize:".88rem",color:"var(--dark)",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{c.name}</div>
                 <div style={{fontSize:".73rem",color:"#7A7370",marginTop:2,display:"flex",gap:".4rem",alignItems:"center",flexWrap:"wrap"}}>
-                  {crIsEmergency(c)&&<span style={{fontWeight:700,color:"#fff",background:"var(--red)",borderRadius:99,padding:"0 .45rem",fontSize:".66rem",letterSpacing:".02em"}}>EMERGENCY</span>}
+                  {crIsEmergency(c)>0&&<span style={{fontWeight:700,color:"#fff",background:"var(--red)",borderRadius:99,padding:"0 .45rem",fontSize:".66rem",letterSpacing:".02em"}}>EMERGENCY</span>}
                   {c.trade&&<span style={{fontWeight:600,color:"var(--pine)"}}>{c.trade}</span>}
                   {c.company&&<span>{c.company}</span>}
                   {expTags(c).filter(t=>t.toLowerCase()!=="emergency").slice(0,3).map(t=><span key={t} style={{color:"#8A8178"}}>#{t}</span>)}
