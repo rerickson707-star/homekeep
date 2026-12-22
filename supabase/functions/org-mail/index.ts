@@ -54,7 +54,7 @@ export async function handler(req: Request, deps: Deps = {}): Promise<Response> 
       if (recent.length >= INVITE_CAP) return fail("That is the most invite emails for one day. Send them the link instead.", 429);
       const row = { org_id: invite.org_id, client_id: null, kind: "invite", ref: `${invite.id}:${now.getTime()}`, email: invite.email, sent_at: now.toISOString() };
       await claim(db, row);
-      const mail = inviteMail({ company: org.name, inviter: user.email || "Your company", email: invite.email, role: invite.role, base: ctx.base! });
+      const mail = inviteMail({ company: org.name, inviter: user.email || "Your company", email: invite.email, role: invite.role, base: ctx.base!, profile: org.org_profile });
       const ok = await deliver(ctx, { to: invite.email, mail, company: org.name, replyTo: user.email });
       if (!ok) { await unclaim(db, row); return fail("The email could not be sent. Try again, or send them the link.", 502); }
       return json({ ok: true, sent: [invite.email] });

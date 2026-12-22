@@ -1,5 +1,6 @@
 // Invite emails and owner emails for Steadwell for Property Managers (used by org-mail and the daily check).
 import { env, type Row } from "./pm-billing.ts";
+import { sayFor, type Say } from "./pm-words.ts";
 
 export const PHOTO_BUCKET = "org-photos";
 const LIVE_APP = "https://pm.trysteadwell.app";
@@ -115,12 +116,13 @@ export async function paying(db: any, orgId: string): Promise<boolean> {
 /* ---------- invites ---------- */
 const ROLE_NAME: Record<string, string> = { admin: "Admin", manager: "Manager", staff: "Field staff", viewer: "Viewer", owner: "Owner", owner_viewer: "Owner (view only)" };
 
-export function inviteMail(o: { company: string; inviter: string; email: string; role: string; base: string }): Mail {
+export function inviteMail(o: { company: string; inviter: string; email: string; role: string; base: string; profile?: unknown }): Mail {
+  const say = sayFor(o.profile);
   const company = oneLine(o.company, 80);
   const owner = o.role === "owner" || o.role === "owner_viewer";
   return layout(`${company} invited you to Steadwell`, `Join ${company} on Steadwell`, [
     { p: owner
-      ? `${o.inviter} invited you to see the inspections and work on your property. Owner sign-ins are free.`
+      ? say`${o.inviter} invited you to see the inspections and work on your property. Owner sign-ins are free.`
       : `${o.inviter} invited you to join ${company} as ${ROLE_NAME[o.role] || "a team member"} on Steadwell for Property Managers.` },
     { p: `Open Steadwell and create an account with ${o.email}, or sign in if you already have one with that address. You join ${company} once the address is confirmed.` },
     { button: { label: "Open Steadwell", url: `${o.base}/app` } },
@@ -155,7 +157,7 @@ async function replyFor(db: any, org: Row): Promise<string | undefined> {
 
 const longDay = (d: string | Date) => new Date(d).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "America/New_York" });
 const shortDay = (d: string | Date) => new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
-const propName = (p: Row) => oneLine(p?.name || p?.address || "your property", 80);
+const propName = (p: Row, say: Say) => oneLine(p?.name || p?.address || say("your property"), 80);
 const itemsOf = (v: Row): Row[] => (Array.isArray(v.items) ? v.items : []);
 const taskMoney = (t: Row) => Math.max(Number(t.cost) || 0, Number(t.org_parts_cost) || 0);
 
@@ -190,13 +192,14 @@ export type Content = { subject: string; heading: string; blocks: Block[] };
 
 export async function visitContent(ctx: Ctx, org: Row, client: Row, property: Row, visit: Row, seconds = 90 * 86400): Promise<Content> {
   const company = oneLine(org.name, 80);
+  const say = sayFor(org.org_profile);
   const tasks = await rows(ctx.db.from("tasks").select("id,title,org_stage,cost,org_parts_cost,org_visit_id").eq("property_id", property.id)
     .in("org_stage", OPEN).limit(200));
   const waiting = tasks.filter((t) => t.org_stage === "awaiting_approval");
   const fromVisit = tasks.filter((t) => t.org_visit_id === visit.id && t.org_stage !== "awaiting_approval");
   const issues = issueList(visit);
   const blocks: Block[] = [
-    { p: `${company} finished ${oneLine(visit.checklist_name || "an inspection", 80)} at ${propName(property)}${property.address && property.name ? ` (${oneLine(property.address, 120)})` : ""} on ${longDay(visit.finished_at || visit.started_at)}.` },
+    { p: `${company} finished ${oneLine(visit.checklist_name || say("an inspection"), 80)} at ${propName(property, say)}${property.address && property.name ? ` (${oneLine(property.address, 120)})` : ""} on ${longDay(visit.finished_at || visit.started_at)}.` },
     { p: visitSummary(visit) },
   ];
   if (issues.length) blocks.push({ h: "To look at" }, { list: issues });
@@ -204,7 +207,7 @@ export async function visitContent(ctx: Ctx, org: Row, client: Row, property: Ro
   if (client.report_photos) { const ph = await photoBlock(ctx, [visit], seconds); if (ph) blocks.push({ h: "Photos" }, ph); }
   if (fromVisit.length) blocks.push({ h: "Work opened from this visit" }, { list: fromVisit.map((t) => ({ head: oneLine(t.title, 120) })) });
   if (waiting.length) blocks.push({ h: "Waiting for your OK" }, { list: waiting.map((t) => ({ head: oneLine(t.title, 120), tag: taskMoney(t) ? money(taskMoney(t)) : undefined })) });
-  return { subject: `Visit report for ${propName(property)}, ${shortDay(visit.finished_at || visit.started_at)}`, heading: `Visit report: ${propName(property)}`, blocks };
+  return { subject: `Visit report for ${propName(property, say)}, ${shortDay(visit.finished_at || visit.started_at)}`, heading: `Visit report: ${propName(property, say)}`, blocks };
 }
 
 /* ---------- weekly and monthly ---------- */
@@ -247,11 +250,12 @@ export async function digestContent(ctx: Ctx, org: Row, client: Row, properties:
   const waiting = open.filter((t) => t.org_stage === "awaiting_approval");
   if (!visits.length && !done.length && !waiting.length) return null;   // nothing happened: no email
   const company = oneLine(org.name, 80);
+  const say = sayFor(org.org_profile);
   const many = properties.length > 1;
-  const where = (id: string) => (many ? propName(byId[id]) : undefined);
+  const where = (id: string) => (many ? propName(byId[id], say) : undefined);
   const blocks: Block[] = [{ p: `Here is what happened with ${company}, ${per.label}: ${plural(visits.length, "visit")}, ${plural(done.length, "job")} finished, ${open.length} open.` }];
   if (visits.length) {
-    blocks.push({ h: "Visits" }, { list: visits.map((v) => ({ head: `${many ? propName(byId[v.property_id]) + ": " : ""}${oneLine(v.checklist_name || "Inspection", 80)}`, tag: shortDay(v.finished_at), note: visitSummary(v) })) });
+    blocks.push({ h: "Visits" }, { list: visits.map((v) => ({ head: `${many ? propName(byId[v.property_id], say) + ": " : ""}${oneLine(v.checklist_name || say("Inspection"), 80)}`, tag: shortDay(v.finished_at), note: visitSummary(v) })) });
     const issues = visits.flatMap((v) => issueList(v, where(v.property_id))).slice(0, 25);
     if (issues.length) blocks.push({ h: "To look at" }, { list: issues });
     if (client.report_photos) { const ph = await photoBlock(ctx, visits.slice().reverse(), seconds); if (ph) blocks.push({ h: "Photos" }, ph); }
@@ -267,7 +271,7 @@ export function ownerMail(ctx: Ctx, org: Row, content: Content, stopToken: strin
   const base = ctx.base || appBase();
   return layout(content.subject, content.heading, [
     ...content.blocks,
-    { p: "If you have an owner sign-in, the full record is there. Approvals are made there too." },
+    { p: sayFor(org.org_profile)("If you have an owner sign-in, the full record is there. Approvals are made there too.") },
     { button: { label: "Sign in", url: `${base}/app` } },
   ], {
     lines: [`Sent by Steadwell for ${company}. Reply to this email to reach ${company}.`],
@@ -293,7 +297,7 @@ async function sendToClient(ctx: Ctx, org: Row, client: Row, content: Content, k
   return out;
 }
 
-export const ORG_COLS = "id,name,email,account_holder,status,owner_emails_at";
+export const ORG_COLS = "id,name,email,account_holder,status,owner_emails_at,org_profile";
 export const CLIENT_COLS = "id,org_id,name,email,report_pref,report_photos,report_emails,archived_at";
 export const PROPERTY_COLS = "id,org_id,org_client_id,name,address,org_archived_at";
 export const VISIT_COLS = "id,org_id,property_id,checklist_name,status,started_at,finished_at,items,notes,issue_count";
