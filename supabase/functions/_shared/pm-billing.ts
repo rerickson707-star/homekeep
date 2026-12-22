@@ -275,6 +275,17 @@ export function trialReminderMail(o: { company: string; plan: PlanKey; interval:
     "If you do not want to continue, cancel before then and you will not be charged. You keep full access until the trial ends.",
   ], { label: "Review or cancel your plan", url: `${APP_URL()}/app/settings/billing?billing=cancel` });
 }
+export function renewalMail(o: { company: string; plan: PlanKey; interval: Interval; billed: number; renewsAt: string; change?: { plan: PlanKey; interval: Interval } | null }): Mail {
+  const plan = o.change?.plan ?? o.plan, interval = o.change?.interval ?? o.interval;
+  const amount = amountFor(plan, interval, o.billed);
+  const per = interval === "year" ? "year" : "month";
+  return wrap(`Your Steadwell yearly plan renews on ${longDate(o.renewsAt)}`, [
+    `The yearly ${PLAN_DEFS[o.plan].name} plan for ${o.company} renews on ${longDate(o.renewsAt)}.`,
+    ...(o.change ? [`As you chose, at renewal it changes to the ${PLAN_DEFS[plan].name} plan, billed ${interval === "year" ? "yearly" : "monthly"}.`] : []),
+    `The card on file will be charged ${money(amount)} for the next ${per}, based on ${o.billed} ${o.billed === 1 ? "property" : "properties"} counted today. Adding or removing properties before then can change the amount.`,
+    `To stop the renewal, cancel before ${longDate(o.renewsAt)}. You keep full access until then.`,
+  ], { label: "Review or cancel your plan", url: `${APP_URL()}/app/settings/billing?billing=cancel` });
+}
 export function paymentFailedMail(o: { company: string }): Mail {
   return wrap("We could not take your Steadwell payment", [
     `The last payment for ${o.company} did not go through. Nothing is lost. You keep full access for 14 days while you update the card.`,
