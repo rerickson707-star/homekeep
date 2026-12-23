@@ -1,4 +1,4 @@
-// Steadwell v523 — 2026-12-20
+// Steadwell v525 — 2026-12-23
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -2399,7 +2399,9 @@ textarea{resize:vertical;min-height:70px;line-height:1.5}
 .doc-item-name{font-size:.87rem;font-weight:600;color:var(--dark);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .doc-item-meta{font-size:.7rem;color:#A8A09A;display:flex;gap:.5rem;flex-wrap:wrap;margin-top:2px;align-items:center}
 .doc-item-actions{display:flex;gap:3px;flex-shrink:0;opacity:0;transition:opacity .15s}
-.doc-item:hover .doc-item-actions{opacity:1}
+.doc-item:hover .doc-item-actions,.doc-item:focus-within .doc-item-actions{opacity:1}
+@media(hover:none){.doc-item-actions{opacity:1}}
+@media(max-width:640px){.doc-item{flex-wrap:wrap}.doc-item-body{flex:1 1 60%}.doc-item-name{white-space:normal;overflow-wrap:anywhere}.doc-item-actions{opacity:1;flex:1 0 100%;padding-left:3rem}}
 .doc-add-row{display:flex;align-items:center;gap:.5rem;padding:.6rem 1.1rem;border-top:1px solid var(--stone);background:var(--cream)}
 .doc-upload-zone{border:2px dashed var(--stone);border-radius:var(--r-sm);padding:1.2rem;text-align:center;cursor:pointer;transition:all .18s;background:var(--white);position:relative;margin-bottom:.5rem}
 .doc-upload-zone:hover,.doc-upload-zone.drag{border-color:var(--rust);background:var(--rust-light)}
@@ -4832,6 +4834,60 @@ function useBodyScrollLock() {
   }, []);
 }
 
+// Escape closes the top layer only. Forms register too, but do nothing, so a stray Escape never throws away typing.
+const _escLayers = [];
+function useEscape(onEscape, active = true) {
+  const fn = useRef(onEscape);
+  fn.current = onEscape;
+  useEffect(() => {
+    if (!active) return;
+    const layer = { run: () => fn.current && fn.current() };
+    _escLayers.push(layer);
+    const onKey = e => { if (e.key === "Escape" && !e.defaultPrevented && _escLayers[_escLayers.length - 1] === layer) { e.preventDefault(); layer.run(); } };
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); const i = _escLayers.indexOf(layer); if (i >= 0) _escLayers.splice(i, 1); };
+  }, [active]);
+}
+// Checks shared by the forms. Each returns a message to show, or "" when the value is fine (empty is fine).
+const MAX_MONEY = 100000000;
+function moneyProblem(v, what) {
+  if (v === "" || v == null) return "";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return `${what} must be a number`;
+  if (n < 0) return `${what} can't be negative`;
+  if (n > MAX_MONEY) return `${what} looks too high. Check the number`;
+  return "";
+}
+function dateProblem(v, what, { future = true } = {}) {
+  if (!v) return "";
+  const d = String(v).slice(0, 10);
+  if (d < "1800-01-01") return `${what} looks wrong. Check the year`;
+  if (!future && d > localISO()) return `${what} can't be in the future`;
+  return "";
+}
+// People type "2,150", "2150 sqft" or "$390,600" in the home details. Keeps the number, or returns null when there isn't one.
+function plainNumber(v) {
+  const t = String(v ?? "").replace(/sq\.?\s*f(ee)?t\.?|sf|\/\s*mo(nth)?|[$,\s]/gi, "");
+  return t !== "" && Number.isFinite(Number(t)) ? Number(t) : null;
+}
+function homeDetailsCheck(d) {
+  const out = {}, now = new Date().getFullYear();
+  const rules = [
+    ["year", "Year built", 1600, now + 2, true], ["sqft", "Square footage", 1, 1000000], ["bedrooms", "Bedrooms", 0, 100], ["bathrooms", "Bathrooms", 0, 100],
+    ["last_sale_price", "Last sale price", 0, 1000000000], ["zestimate", "Est. home value", 0, 1000000000], ["rent_zestimate", "Rent estimate", 0, MAX_MONEY], ["hoa_fee", "HOA fee", 0, MAX_MONEY],
+  ];
+  for (const [k, label, min, max, whole] of rules) {
+    const raw = d[k];
+    if (raw === "" || raw == null) continue;
+    const n = plainNumber(raw);
+    if (n === null) return { error: `${label} must be a number` };
+    if (n < min || n > max || (whole && !Number.isInteger(n))) return { error: k === "year" ? `Year built should be between ${min} and ${max}` : n < min ? `${label} can't be ${min === 1 ? "zero or negative" : "negative"}` : `${label} looks too high. Check the number` };
+    if (String(raw) !== String(n)) out[k] = String(n);
+  }
+  const dp = dateProblem(d.last_sale_date, "Last sale date", { future: false });
+  return dp ? { error: dp } : { values: out };
+}
+
 function Toasts({ toasts, dismiss }) {
   return (
     <div className="toast-wrap" role="status" aria-live="polite" aria-atomic="false">
@@ -4848,6 +4904,7 @@ function Toasts({ toasts, dismiss }) {
 // Deleting one date of a fixed repeating schedule: only that date, or it and every later one (which also ends the schedule).
 function SeriesDeleteDialog({ task, onOnly, onLater, onCancel }) {
   useBodyScrollLock();
+  useEscape(onCancel);
   return (
     <div className="overlay" role="dialog" aria-modal="true" onClick={e => e.target===e.currentTarget && onCancel()}>
       <div className="modal" style={{maxWidth:380}}>
@@ -4869,6 +4926,7 @@ function SeriesDeleteDialog({ task, onOnly, onLater, onCancel }) {
 const HOLD_NOTE = "Deleted items are kept for 30 days. You can restore them from Account > Data & privacy.";
 function Confirm({ message, onConfirm, onCancel }) {
   useBodyScrollLock();
+  useEscape(onCancel);
   return (
     <div className="overlay" role="dialog" aria-modal="true" onClick={e => e.target===e.currentTarget && onCancel()}>
       <div className="modal" style={{maxWidth:340}}>
@@ -4888,13 +4946,14 @@ function Confirm({ message, onConfirm, onCancel }) {
 
 function Modal({ title, onClose, onSave, children, footer }) {
   useBodyScrollLock();
+  useEscape(null);
   return (
-    <div className="overlay" onClick={e => e.target===e.currentTarget && onClose()}>
+    <div className="overlay" role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined} onClick={e => e.target===e.currentTarget && onClose()}>
       <div className="modal">
         <div className="modal-handle" />
         <div className="modal-hdr">
           <span className="modal-title">{title}</span>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>✕</button>
+          <button className="btn btn-ghost btn-sm" aria-label="Close" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">{children}</div>
         {footer ? footer : (
@@ -9411,7 +9470,7 @@ function SmartFillReview({ asset, result, onApply, onCancel }) {
           </label>
           );
         })}
-        {sfClean(asset, result).warranty_years && !asset.purchase_date && (
+        {Number(sfClean(asset, result).warranty_years) > 0 && !asset.purchase_date && (
           <div style={{ padding: ".6rem 0", fontSize: ".74rem", color: "#6E665D", lineHeight: 1.5 }}>
             Typical warranty for this model is about {sfClean(asset, result).warranty_years} year{sfClean(asset, result).warranty_years > 1 ? "s" : ""}. Add the purchase date and Smart Fill can work out the end date.
           </div>
@@ -9579,6 +9638,8 @@ function AssetAddChoiceModal({ onClose, onChoose, planData, onUpgrade }) {
   ];
 
   const [barcodeActive, setBarcodeActive] = useState(false);
+  useBodyScrollLock();
+  useEscape(onClose);
 
   const handleChoice = (choice) => {
     if (choice.badge && !canScan) { onUpgrade(); return; }
@@ -9590,7 +9651,7 @@ function AssetAddChoiceModal({ onClose, onChoose, planData, onUpgrade }) {
   };
 
   return (
-    <div style={{position:"fixed",inset:0,background:"rgba(23,30,28,.6)",zIndex:400,display:"flex",alignItems:"flex-end",justifyContent:"center",backdropFilter:"blur(8px)"}}
+    <div role="dialog" aria-modal="true" aria-label="Add a home system" style={{position:"fixed",inset:0,background:"rgba(23,30,28,.6)",zIndex:400,display:"flex",alignItems:"flex-end",justifyContent:"center",backdropFilter:"blur(8px)"}}
       onClick={e => e.target === e.currentTarget && onClose()}>
       <div style={{background:"#1C3D31",width:"100%",maxWidth:"540px",maxHeight:"94vh",overflowY:"auto",boxSizing:"border-box",borderRadius:"24px 24px 0 0",padding:"1.5rem 1.25rem 2rem",boxShadow:"0 -12px 50px rgba(23,48,38,.5)"}}>
         {/* Handle */}
@@ -11877,11 +11938,7 @@ function AIScanButton({ onScanComplete, label="Scan with AI", description, scanT
 // ─── LIGHTBOX ────────────────────────────────────────────────────────────────
 function Lightbox({ src, onClose }) {
   useBodyScrollLock();
-  useEffect(() => {
-    const handler = e => { if(e.key==="Escape") onClose(); };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [onClose]);
+  useEscape(onClose);
   return (
     <div className="lightbox" onClick={onClose}>
       <button className="lightbox-close" onClick={onClose}>✕</button>
@@ -13600,6 +13657,7 @@ function askInline(s) {
 function AskText({ text }) {
   const blocks = []; let list = null;
   String(text || "").split("\n").forEach(line => {
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) { list = null; return; }   // a divider line, not text
     const m = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
     if (m) { if (!list) { list = []; blocks.push({ t: "ul", items: list }); } list.push(m[1]); }
     else { list = null; if (line.trim()) blocks.push({ t: "p", text: line.trim() }); }
@@ -13825,7 +13883,7 @@ function AskSteadwell({ session, propertyId, profile, homeCount = 1, planData, w
         <span className="ask-spark" aria-hidden="true">✨</span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="ask-title">Ask Steadwell</div>
-          {homeCount > 1 && <div className="ask-scope" style={{fontSize:".74rem",color:"#7A7370",marginTop:".1rem"}}>Answering about <strong style={{color:"var(--dark)"}}>{homeShortName(profile)}</strong></div>}
+          {homeCount > 1 && <div className="ask-scope" style={{fontSize:".74rem",color:"rgba(244,237,223,.8)",marginTop:".1rem"}}>Answering about <strong style={{color:"#F4EDDF"}}>{homeShortName(profile)}</strong></div>}
           {pill && <div className="ask-pill" aria-live="polite">{pill}</div>}
         </div>
         {msgs.length > 0 && <button type="button" className="ask-icon-btn" onClick={() => { setMsgs([]); setInput(""); }} aria-label="Start a new conversation" title="New conversation">↺</button>}
@@ -15501,7 +15559,7 @@ function EmailInboxModal({ captures, profile, userId, onClose, onUpdate, project
   );
 }
 
-function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate, greeting, username, serviceLogs=[], planData, onUpgrade, onOpenAsset, userId, onLaunchSetup, projects=[], contractors=[], onOpenWarranties, onOpenInsurance, onViewAsset, people=[], onOpenTask }) {
+function Dashboard({ onQuickAdd = () => {}, tasks, setTasks, warranties, expenses, profile, onNavigate, greeting, username, serviceLogs=[], planData, onUpgrade, onOpenAsset, userId, onLaunchSetup, projects=[], contractors=[], onOpenWarranties, onOpenInsurance, onViewAsset, people=[], onOpenTask }) {
   const { recalls, checking, checked, recallError, runCheck } = useRecallAlerts(warranties);
   // The ONE Home Health score — same computeHealthScore() the "My Home" tab's
   // HealthScoreWidget shows, so this never disagrees with it. This hero stays
@@ -15885,12 +15943,12 @@ function Dashboard({ tasks, setTasks, warranties, expenses, profile, onNavigate,
       {!isNewUser && profile?.id && <WeatherPanel propertyId={profile.id} address={profile.address || ""} onOpen={() => onNavigate && onNavigate("profile")} tasks={tasks} setTasks={setTasks} userId={userId} assets={warranties} profile={profile} onOpenInsurance={onOpenInsurance} />}
 
       {/* ── QUICK ACTIONS — front and center ── */}
-      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:".65rem",padding:".85rem 1.25rem",background:"var(--white)",borderBottom:"1px solid var(--stone)"}}>
+      <div style={{display:"grid",gridTemplateColumns:`repeat(${hidesMoney(profile)?2:3},1fr)`,gap:".65rem",padding:".85rem 1.25rem",background:"var(--white)",borderBottom:"1px solid var(--stone)"}}>
         {[
-          {icon:"✓",  label:"Add task",    action:()=>onNavigate("tasks")},
-          {icon:"💸", label:"Log expense", action:()=>onNavigate("expenses")},
-          {icon:"🔧", label:"Add asset",   action:()=>onNavigate("warranties")},
-        ].map(({icon,label,action})=>(
+          {icon:"✓",  label:"Add task",    action:()=>onQuickAdd("task")},
+          {icon:"💸", label:"Log expense", action:()=>onQuickAdd("expense"), money:true},
+          {icon:"🔧", label:"Add asset",   action:()=>onQuickAdd("asset")},
+        ].filter(q=>!q.money||!hidesMoney(profile)).map(({icon,label,action})=>(
           <button key={label} onClick={action}
             style={{background:"var(--cream)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:".85rem .5rem",display:"flex",flexDirection:"column",alignItems:"center",gap:".4rem",cursor:"pointer",fontFamily:"'Hanken Grotesk',sans-serif",transition:"all .15s"}}
             onMouseEnter={e=>{e.currentTarget.style.borderColor="var(--pine)";e.currentTarget.style.background="rgba(35,74,61,.04)";}}
@@ -16425,7 +16483,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
   return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote };
 }
 
-function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset, pendingListTask=null, onClearPendingListTask, onListTaskSaved, onListTaskClosed }) {
+function Tasks({ openNewSignal=0, tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset, pendingListTask=null, onClearPendingListTask, onListTaskSaved, onListTaskClosed }) {
   const zone = getClimateZone(profile);
   const climate = getClimateProfile(zone, profile);
   const month = new Date().getMonth();
@@ -16506,6 +16564,14 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
   };
   const openEdit = t => { setEditData({...t}); setEditId(t.id); setModal(true); };
 
+  // The dashboard's quick buttons open this form directly.
+  const seenNewSignal = useRef(openNewSignal);
+  useEffect(() => {
+    if (openNewSignal === seenNewSignal.current) return;
+    seenNewSignal.current = openNewSignal;
+    openNew();
+  }, [openNewSignal]);
+
   // Opened from the dashboard day pop-up: go straight to that task.
   useEffect(() => {
     if (!pendingSelectedTask) return;
@@ -16546,9 +16612,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
     // Reject a negative cost outright rather than silently rewriting it —
     // clamping on every keystroke previously mangled values like "-250" into
     // something else entirely as the field re-rendered mid-type.
-    if(editData.cost!=="" && editData.cost!=null && Number(editData.cost) < 0) {
-      toast("Cost can't be negative","error"); return;
-    }
+    { const bad = moneyProblem(editData.cost, "Cost") || dateProblem(editData.due_date, "Due date"); if (bad) { toast(bad,"error"); return; } }
     const cost = editData.cost==="" || editData.cost==null ? null : Number(editData.cost);
     const fromList = !editId && editData._listItemId;
     if (fromList) { if (listSaving.current) return; listSaving.current = true; }
@@ -16638,7 +16702,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         }
         await saveFilesFor(editId, editData, taskFileList(prevTask));
       }
-      else { toast("Error saving","error"); discardUnsavedTaskFiles(editData); }
+      else { toast("Couldn't save this task. Check your connection and try again.","error"); return; }
     } else {
       const { res, used } = await attempt((pl) => supabase.from("tasks").insert([{...pl,user_id:userId,property_id:propertyId}]).select());
       if(!res.error&&res.data) {
@@ -16652,7 +16716,7 @@ function Tasks({ tasks, setTasks, toast, userId, propertyId, profile, warranties
         if (fromList) await onListTaskSaved?.(fromList, first.id);
         await saveFilesFor(first.id, editData, []);
       }
-      else { toast("Error adding","error"); discardUnsavedTaskFiles(editData); }
+      else { toast("Couldn't save this task. Check your connection and try again.","error"); listSaving.current = false; return; }
     }
     setModal(false);
     if (fromList) onListTaskClosed?.();
@@ -17953,7 +18017,7 @@ function AssetDocsCard({ asset, userId, planData, onUpgrade, toast, version = 0 
   );
 }
 
-function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, propertyId, profile, serviceLogs, setServiceLogs, setExpenses, tasks, setTasks, planData, onUpgrade, onNavigate, contractors=[], people=[], pendingEditId=null, onClearPendingEdit, pendingWarrantyTracker=false, onClearPendingWarranty, pendingSelectedAsset=null, onClearPendingSelected, showWarrantyModule=false, setShowWarrantyModule, pendingNewAsset=null, onClearPendingNewAsset, resetSignal=0, assessments=[], onAssessed }) {
+function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets, toast, userId, propertyId, profile, serviceLogs, setServiceLogs, setExpenses, tasks, setTasks, planData, onUpgrade, onNavigate, contractors=[], people=[], pendingEditId=null, onClearPendingEdit, pendingWarrantyTracker=false, onClearPendingWarranty, pendingSelectedAsset=null, onClearPendingSelected, showWarrantyModule=false, setShowWarrantyModule, pendingNewAsset=null, onClearPendingNewAsset, resetSignal=0, assessments=[], onAssessed }) {
   const { locs: assetLocs, loaded: assetLocsLoaded } = useLocations(propertyId);
   // Recall-aware health: Dashboard already runs this same hook (it shares
   // the "sw_recall_cache" localStorage cache, so this normally reads that
@@ -18084,6 +18148,13 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
   const saveWarranty = async () => {
     if (!warrantyData.item?.trim()) { toast("Item name is required","error"); return; }
+    {
+      // The end date is what this form is for. A record saved earlier without one can still be edited.
+      const hadNoDate = warrantyEditId && !assets.find(a => a.id === warrantyEditId)?.expiry_date;
+      const bad = (!warrantyData.expiry_date && !hadNoDate ? "Add the date the warranty ends" : "") || dateProblem(warrantyData.expiry_date, "Warranty end date")
+        || moneyProblem(warrantyData.cost, "Purchase price") || dateProblem(warrantyData.purchase_date, "Purchase date", { future: false });
+      if (bad) { toast(bad, "error"); return; }
+    }
     if (warrantyData.purchase_date && warrantyData.expiry_date && warrantyData.expiry_date < warrantyData.purchase_date) {
       toast("Warranty expiry can't be before the purchase date","error"); return;
     }
@@ -18234,6 +18305,14 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
     setModal(true);
   };
 
+  // The dashboard's quick buttons open this form directly.
+  const seenNewSignal = useRef(openNewSignal);
+  useEffect(() => {
+    if (openNewSignal === seenNewSignal.current) return;
+    seenNewSignal.current = openNewSignal;
+    setSelectedAsset(null); openNew();
+  }, [openNewSignal]);
+
   const openEdit = a => {
     let base = {...a};
     try {
@@ -18290,12 +18369,17 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   }, [pendingWarrantyTracker]);
 
   const save = async () => {
-    if(!editData.item?.trim()) return;
+    if(!editData.item?.trim()) { toast("Add a name for this asset","error"); return; }
+    {
+      const life = editData.lifespan_years;
+      const bad = moneyProblem(editData.cost, "Purchase cost") || moneyProblem(editData.replacement_cost, "Replacement cost")
+        || (life !== "" && life != null && !(Number(life) > 0 && Number(life) <= 200) ? "Expected lifespan should be between 1 and 200 years" : "")
+        || dateProblem(editData.purchase_date, "Purchase date", { future: false }) || dateProblem(editData.install_date, "Install date", { future: false })
+        || dateProblem(editData.last_serviced, "Last serviced date", { future: false }) || dateProblem(editData.expiry_date, "Warranty expiry");
+      if (bad) { toast(bad, "error"); return; }
+    }
     if(editData.purchase_date && editData.expiry_date && editData.expiry_date < editData.purchase_date) {
       toast("Warranty expiry can't be before the purchase date","error"); return;
-    }
-    if(editData.install_date && editData.install_date > localISO()) {
-      toast("Install date can't be in the future","error"); return;
     }
     const payload = {
       item:                 editData.item||"",
@@ -18368,7 +18452,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         }
         try { localStorage.removeItem(draftKey(editId)); } catch {}
       }
-      else { toast("Error saving: "+error.message,"error"); }
+      else { toast("Couldn't save this asset. Check your connection and try again.","error"); console.error("Asset save error:", error.message); return; }
     } else {
       const {data,error} = await supabase.from("warranties").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
       if(!error&&data) {
@@ -18393,7 +18477,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         }
         try { localStorage.removeItem(draftKey(null)); } catch {}
       }
-      else { toast("Error adding: "+error.message,"error"); }
+      else { toast("Couldn't save this asset. Check your connection and try again.","error"); console.error("Asset add error:", error?.message); return; }
     }
     closeModal();
   };
@@ -18455,7 +18539,12 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   };
 
   const saveService = async () => {
-    if(!serviceEditData.description?.trim()||!serviceEditData.service_date) return;
+    {
+      const bad = (!serviceEditData.description?.trim() ? "Add a short description of the service" : !serviceEditData.service_date ? "Add the service date" : "")
+        || moneyProblem(serviceEditData.cost, "Cost") || dateProblem(serviceEditData.service_date, "Service date")
+        || (serviceEditData.service_date > localISO() ? "Service date can't be in the future. Use Schedule task for upcoming work" : "");
+      if (bad) { toast(bad, "error"); return; }
+    }
     const payload = {
       asset_id:     serviceEditData.asset_id,
       service_date: serviceEditData.service_date,
@@ -18482,7 +18571,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
         else setAssets(prev => (prev||[]).map(a=>a.id===payload.asset_id?{...a,last_serviced:payload.service_date}:a));
         toast("Service log updated ✓" + lsNote, lsNote ? "error" : undefined);
         await saveServiceFilesFor(serviceEditId, origFiles);
-      } else { console.error("Service update error:", error); toast("Error saving: "+error.message,"error"); discardUnsavedTaskFiles(filesData); }
+      } else { console.error("Service update error:", error); toast("Couldn't save this service entry. Check your connection and try again.","error"); return; }
     } else {
       const {data: logRows, error} = await supabase.from("asset_service_log").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
       if(!error) {
@@ -18522,7 +18611,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
 
         toast((taskError ? "Service logged ✓ — but its matching completed task could not be created" : "Service logged + task created ✓") + lsNote, (taskError || lsNote) ? "error" : undefined);
         if (logRows?.[0]?.id) await saveServiceFilesFor(logRows[0].id, []);
-      } else { console.error("Service insert error:", error); toast("Error logging: "+error.message,"error"); discardUnsavedTaskFiles(filesData); }
+      } else { console.error("Service insert error:", error); toast("Couldn't save this service entry. Check your connection and try again.","error"); return; }
     }
     setServiceModal(false);
   };
@@ -18562,7 +18651,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   const saveNewTask = async () => {
     if (!newTaskData) return;
     if (!newTaskData.title?.trim()) { toast("Please enter a task title","error"); return; }
-    if (newTaskData.cost !== "" && newTaskData.cost != null && Number(newTaskData.cost) < 0) { toast("Cost can't be negative","error"); return; }
+    { const bad = moneyProblem(newTaskData.cost, "Cost") || dateProblem(newTaskData.due_date, "Due date"); if (bad) { toast(bad,"error"); return; } }
     const payload = { ...taskFormPayload(newTaskData), title: newTaskData.title.trim() };
     const { res, lost, seriesLost, hasSeriesFields } = await writeTaskWithFallback(payload, (pl) => supabase.from("tasks").insert([{...pl, user_id: userId, property_id: propertyId}]).select());
     if (!res.error && res.data) {
@@ -18583,7 +18672,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       const r = await saveTaskFiles(newId, propertyId, filesData, []);
       if (r.ok && r.saved) setTasks(prev => prev.map(t => t.id === newId ? { ...t, attachments: r.list.length ? r.list : null } : t));
       if (!r.ok) toast("The task was saved, but its photos and files could not be saved yet.", "error");
-    } else { toast("Could not create task","error"); discardUnsavedTaskFiles(newTaskData); }
+    } else { toast("Couldn't save this task. Check your connection and try again.","error"); }
   };
 
   // Completing a task from here does what the Tasks tab does: the service history entry, the next repeat, the spending entry.
@@ -18591,7 +18680,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
   const saveTaskEdit = async () => {
     if (!editingTask) return;
     if (!taskEditData.title?.trim()) { toast("Please enter a task title","error"); return; }
-    if (taskEditData.cost !== "" && taskEditData.cost != null && Number(taskEditData.cost) < 0) { toast("Cost can't be negative","error"); return; }
+    { const bad = moneyProblem(taskEditData.cost, "Cost") || dateProblem(taskEditData.due_date, "Due date"); if (bad) { toast(bad,"error"); return; } }
     const payload = taskFormPayload(taskEditData);
     const { res, sent, lost, seriesLost, hasSeriesFields } = await writeTaskWithFallback(payload, (pl) => supabase.from("tasks").update(pl).eq("id",editingTask.id).eq("property_id",propertyId));
     if (!res.error) {
@@ -18627,7 +18716,7 @@ function Assets({ warranties: assets, setWarranties: setAssets, toast, userId, p
       const r = await saveTaskFiles(taskId, propertyId, filesData, orig);
       if (r.ok && r.saved) setTasks(prev => prev.map(t => t.id === taskId ? { ...t, attachments: r.list.length ? r.list : null } : t));
       if (!r.ok) toast("The task was saved, but its photos and files could not be saved yet.", "error");
-    } else { toast("Could not update task","error"); discardUnsavedTaskFiles(taskEditData); }
+    } else { toast("Couldn't save this task. Check your connection and try again.","error"); }
   };
 
   // Filter list — uses the unified health vocabulary
@@ -23396,7 +23485,7 @@ function ProjectList({ list, userId, propertyId, toast, onMakeProject, onMakeTas
   );
 }
 
-function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcOverrides={}, fcFailed=[], onFixedCostsChanged, allProfiles=[] }) {
+function Expenses({ openNewSignal=0, expenses, setExpenses, toast, userId, propertyId, serviceLogs=[], planData, onUpgrade, contractors=[], projects=[], setProjects, warranties=[], tasks=[], onNavigate, onOpenAsset, homeValue=0, propertyAddress, pendingSelectedExpense=null, onClearPendingSelectedExpense, pendingNewProject=null, onClearPendingNewProject, onMakeTaskFromList, onOpenTask, listRefresh=0, profile=null, onOpenInsurance, fcReady=false, fcRows=[], fcOverrides={}, fcFailed=[], onFixedCostsChanged, allProfiles=[] }) {
   const { roiData } = useProjectROIData();
   const [view, setView] = useState("expenses");
   const [importOpen, setImportOpen] = useState(false);
@@ -23489,6 +23578,14 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const openNew = () => { setEditData({date:localISO()}); setEditId(null); setModal(true); };
   const openEdit = e => { setEditData({...e}); setEditId(e.id); setModal(true); };
 
+  // The dashboard's quick buttons open this form directly.
+  const seenNewSignal = useRef(openNewSignal);
+  useEffect(() => {
+    if (openNewSignal === seenNewSignal.current) return;
+    seenNewSignal.current = openNewSignal;
+    setView("expenses"); setSelectedProject(null); openNew();
+  }, [openNewSignal]);
+
   // Jumping here from search (or anywhere else) with a specific expense in
   // mind should land on that expense — not just whichever tab/view this page
   // happened to be left on last time.
@@ -23515,10 +23612,8 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   }, [pendingNewProject]);
 
   const save = async () => {
-    if(!editData.description?.trim()) return;
-    if(editData.amount!=="" && editData.amount!=null && Number(editData.amount) < 0) {
-      toast("Amount can't be negative","error"); return;
-    }
+    if(!editData.description?.trim()) { toast("Add a description","error"); return; }
+    { const bad = moneyProblem(editData.amount, "Amount") || (!editData.date ? "Add the date of this expense" : dateProblem(editData.date, "Date")); if(bad) { toast(bad,"error"); return; } }
     let payload = pickExpense(editData);
     if(!payload.project_id) payload.project_id = null;
     if(payload.amount!=="" && payload.amount!=null) payload.amount = Number(payload.amount);
@@ -23538,12 +23633,12 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
       let {error} = await supabase.from("expenses").update(payload).eq("id",editId);
       if(error && hasKeys() && expenseDetailsMissing(error.message)) { payload = withoutDetails(); lostDetails = true; ({error} = await supabase.from("expenses").update(payload).eq("id",editId)); }
       if(!error) { setExpenses(expenses.map(e=>e.id===editId?{...e,...payload,id:editId,user_id:userId}:e)); if(lostDetails && hadDetails) toast("Expense saved, but the asset, contractor, link, payment and tag details could not be saved yet.","error"); else toast("Expense updated ✓"); }
-      else toast("Error saving — "+error.message,"error");
+      else { toast("Couldn't save this expense. Check your connection and try again.","error"); console.error("Expense save error:", error.message); return; }
     } else {
       let {data,error} = await supabase.from("expenses").insert([{...payload,user_id:userId,property_id:propertyId}]).select();
       if(error && hasKeys() && expenseDetailsMissing(error.message)) { payload = withoutDetails(); lostDetails = true; ({data,error} = await supabase.from("expenses").insert([{...payload,user_id:userId,property_id:propertyId}]).select()); }
       if(!error&&data?.[0]) { setExpenses([...expenses,data[0]]); if(lostDetails && hadDetails) toast("Expense logged, but the asset, contractor, link, payment and tag details could not be saved yet.","error"); else toast("Expense logged ✓"); }
-      else toast("Error adding — "+(error?.message||"unknown error"),"error");
+      else { toast("Couldn't save this expense. Check your connection and try again.","error"); console.error("Expense add error:", error?.message); return; }
     }
     setModal(false);
   };
@@ -23571,6 +23666,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   };
   const saveProject = async () => {
     if(!projectEditData.name?.trim()) { toast("Project name is required","error"); return; }
+    { const bad = moneyProblem(projectEditData.budget, "Budget"); if(bad) { toast(bad,"error"); return; } }
     if(projectEditData.start_date && projectEditData.end_date && projectEditData.end_date < projectEditData.start_date) {
       toast("End date can't be before the start date","error"); return;
     }
@@ -23609,15 +23705,15 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
   const openEditUtil = u => { setUtilEditData({...u}); setUtilEditId(u.id); setUtilModal(true); };
 
   const saveUtil = async () => {
-    if(!utilEditData.name?.trim()) return;
+    if(!utilEditData.name?.trim()) { toast("Give this utility a name","error"); return; }
     if(utilEditId) {
       const {error} = await supabase.from("utilities").update(utilEditData).eq("id",utilEditId);
       if(!error) { setUtilities(utilities.map(u=>u.id===utilEditId?{...utilEditData,id:utilEditId}:u)); toast("Utility updated ✓"); }
-      else toast("Error saving","error");
+      else { toast("Couldn't save this utility. Check your connection and try again.","error"); return; }
     } else {
       const {data,error} = await supabase.from("utilities").insert([{...utilEditData,user_id:userId,property_id:propertyId}]).select();
       if(!error&&data) { setUtilities([...utilities,data[0]]); toast("Utility added ✓"); }
-      else toast("Error adding","error");
+      else { toast("Couldn't save this utility. Check your connection and try again.","error"); return; }
     }
     setUtilModal(false);
   };
@@ -24038,7 +24134,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                 </div>
               ) : <span/>}
               {selYear!=="all" && scoped.length>0 && (
-                <button type="button" className="btn btn-ghost" style={{whiteSpace:"nowrap"}} onClick={()=>setReviewYear(selYear)}>{selYear} in review</button>
+                <span className="mpad" style={{padding:"0 1rem"}}><button type="button" className="btn btn-ghost" style={{whiteSpace:"nowrap"}} onClick={()=>setReviewYear(selYear)}>{selYear} in review</button></span>
               )}
             </div>
           )}
@@ -24244,7 +24340,7 @@ function Expenses({ expenses, setExpenses, toast, userId, propertyId, serviceLog
                   <button onClick={()=>setSelectedProject(null)} style={{background:"var(--cream)",border:"1.5px solid var(--stone)",borderRadius:10,width:40,height:40,fontSize:"1.1rem",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontFamily:"inherit"}}>←</button>
                   <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{p.name}</span>
                   <button onClick={()=>openEditProject(p)} style={{background:"none",border:"none",fontSize:".92rem",fontWeight:700,color:"var(--pine)",cursor:"pointer",padding:".5rem .6rem",fontFamily:"inherit"}}>Edit</button>
-                  <button onClick={()=>{setProjectConfirm(p.id); setSelectedProject(null);}} style={{background:"none",border:"none",fontSize:"1rem",color:"var(--red)",cursor:"pointer",padding:".5rem .5rem",fontFamily:"inherit"}}>✕</button>
+                  <button onClick={()=>{setProjectConfirm(p.id); setSelectedProject(null);}} style={{background:"none",border:"none",color:"var(--red)",cursor:"pointer",padding:".5rem .5rem",fontFamily:"inherit",fontWeight:700,fontSize:".92rem"}}>Delete</button>
                 </div>
 
                 <div style={{flex:1,overflowY:"auto",background:"var(--linen,var(--cream))"}}>
@@ -26080,7 +26176,8 @@ function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, p
             </div>
           ) : (
             <div className="doc-grid">{DOC_CATEGORIES.map(cat => {
-              const catDocs = documents.filter(d=>d.category===cat.id);
+              // A document saved with no category (or one that no longer exists) is listed under Other, so it is never hidden.
+              const catDocs = documents.filter(d=>d.category===cat.id || (cat.id==="other" && !DOC_CATEGORIES.some(c=>c.id===d.category)));
               const isOpen = expanded[cat.id];
               const expiringCount = catDocs.filter(d=>["soon","expired"].includes(getExpiryStatus(d.expiry_date))).length;
               return (
@@ -26120,7 +26217,7 @@ function DocumentVault({ userId, warranties: assets=[], lightbox, setLightbox, p
       {modal && (
         <Modal title={editId?"Edit Document":"Add Document"} onClose={closeModal} onSave={save}>
           {saveErr && <div role="alert" style={{fontSize:".82rem",color:"var(--red)",background:"#FBEDE9",border:"1px solid #E8C4B8",borderRadius:"var(--r-sm)",padding:".6rem .8rem",marginBottom:".8rem",lineHeight:1.45}}>{saveErr}</div>}
-          <DocumentForm data={editData} onChange={setEditData} userId={userId} assets={assets} projects={projects} planData={planData} onUpgrade={onUpgrade} homes={homes} onUploaded={pth=>{ uploadedRef.current.push(pth); }} onDiscard={async url=>{ const pth=storagePathFromUrl(url); if(pth && uploadedRef.current.includes(pth)){ uploadedRef.current=uploadedRef.current.filter(x=>x!==pth); try{ await supabase.storage.from("expense-files").remove([pth]); }catch{} notifyStorageChanged(); } }}/>
+          <DocumentForm data={editData} onChange={d=>{ setSaveErr(""); setEditData(d); }} userId={userId} assets={assets} projects={projects} planData={planData} onUpgrade={onUpgrade} homes={homes} onUploaded={pth=>{ uploadedRef.current.push(pth); }} onDiscard={async url=>{ const pth=storagePathFromUrl(url); if(pth && uploadedRef.current.includes(pth)){ uploadedRef.current=uploadedRef.current.filter(x=>x!==pth); try{ await supabase.storage.from("expense-files").remove([pth]); }catch{} notifyStorageChanged(); } }}/>
         </Modal>
       )}
       {confirm && <Confirm message={"This document and its file will be deleted. " + HOLD_NOTE} onConfirm={confirmDel} onCancel={()=>setConfirm(null)}/>}
@@ -26337,6 +26434,7 @@ function tradesFromAssets(warranties) {
 // working). Its extension is `phone_ext`. Other numbers (office, mobile, after hours...) are a list in
 // `extra_phones`: [{ label, number, ext }].
 const PHONE_OK = /^[0-9+\-.() ]{7,}$/;
+const AGENT_PHONE_OK = /^[0-9+\-.() ]{7,}((,|;|x|ext\.?)\s*[0-9]{1,6})?$/i;   // the insurance form has no extension box, so one may be typed after the number
 const MAX_EXTRA_PHONES = 5;
 const PHONE_LABELS = ["Office","Mobile","After hours","Dispatch","Fax"];
 // US numbers show as (555) 123-4567 (a leading 1 is dropped). Anything else, such as +44 numbers, is left as typed.
@@ -27205,20 +27303,23 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
     ]);
   }
   const whereOf = a => (a.location_id && locPath[a.location_id]) || "";
-  const escP = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // Everything saved by a person goes through escP before it is put in the page. The page also refuses any script but its own (see the policy in its head).
+  const escP = s => String(s == null ? "" : s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  const usd = v => { const n = Math.round((Number(v) || 0) * 100) / 100; return (n < 0 ? "-$" : "$") + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 }); };
+  const nonce = (() => { const b = new Uint8Array(16); crypto.getRandomValues(b); return [...b].map(x => x.toString(16).padStart(2, "0")).join(""); })();
   const photoOf = a => (signedPhoto[a.id] !== undefined ? signedPhoto[a.id] : a.asset_photo_url) || "";
   const addr     = profile?.address || "Your Home";
   const owner    = ownerLabel(profile);
   const today    = new Date().toLocaleDateString("en-US", { year:"numeric", month:"long", day:"numeric" });
   const year     = profile?.year        ? `Built ${profile.year}` : "";
-  const sqft     = profile?.sqft        ? `${Number(profile.sqft).toLocaleString()} sqft` : "";
+  const sqft     = plainNumber(profile?.sqft) > 0 ? `${plainNumber(profile.sqft).toLocaleString()} sqft` : "";
   const beds     = profile?.bedrooms    ? `${profile.bedrooms} bed` : "";
   const baths    = profile?.bathrooms   ? `${profile.bathrooms} bath` : "";
   // lot_size is often saved as text such as "8,319 sqft", so read the number out of it instead of converting the whole string
   const lotNum   = profile?.lot_size != null ? Number(String(profile.lot_size).replace(/[^0-9.]/g, "")) : 0;
   const lot      = lotNum > 0 ? `${Math.round(lotNum).toLocaleString()} sqft lot` : "";
-  const zest     = profile?.zestimate   ? `$${Number(profile.zestimate).toLocaleString()}` : "";
-  const lastSale = profile?.last_sale_price ? `$${Number(profile.last_sale_price).toLocaleString()}` : "";
+  const zest     = plainNumber(profile?.zestimate) > 0 ? `$${plainNumber(profile.zestimate).toLocaleString()}` : "";
+  const lastSale = plainNumber(profile?.last_sale_price) > 0 ? `$${plainNumber(profile.last_sale_price).toLocaleString()}` : "";
 
   // Assets — non-insurance items
   // Same set the Assets tab counts as systems: not retired, and not a warranty-only record
@@ -27246,15 +27347,18 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
 
   // Projects — value added, using the same computeProjectROI logic as the live ROI calculator
   const multCache = {};
-  const projectRows_ = (roiData ? projects : []).filter(p => p.roi_category && roiData.categories?.[p.roi_category]).map(p => {
+  // Only finished work belongs in a record of the home. A project still being planned has cost nothing and added nothing yet.
+  const projectRows_ = (roiData ? projects : []).filter(p => p.status === "Completed" && p.roi_category && roiData.categories?.[p.roi_category]).map(p => {
     const projExpenses = expenses.filter(e => e.project_id === p.id);
     const spentAmt = projExpenses.reduce((s,e) => s + Number(e.amount||0), 0);
     const mult = p.roi_category === "other" ? 1.0 : (multCache[p.roi_category] ?? (multCache[p.roi_category] = getRegionalMultiplier(roiData, p.roi_category, profile?.address)));
     const calc = computeProjectROI(roiCatsFor(roiData, p), p.roi_category, spentAmt > 0 ? spentAmt : null, !!p.roi_diy, p.roi_scope, mult, { homeValue: Number(profile?.zestimate) || 0, aiMultiplier: p.roi_ai_multiplier });
-    return calc ? { p, calc } : null;
+    return calc ? { p, calc, logged: spentAmt } : null;
   }).filter(Boolean);
 
-  const totalProjectSpend = projectRows_.reduce((s,r) => s + r.calc.spend, 0);
+  // "Invested" is what was logged. The estimate still works without it, but a typical cost is never shown as money spent.
+  const totalProjectSpend = projectRows_.reduce((s,r) => s + r.logged, 0);
+  const allLogged = projectRows_.every(r => r.logged > 0);
   const totalValueAdded   = projectRows_.reduce((s,r) => s + r.calc.valueAdded, 0);
   const totalNetPosition  = totalProjectSpend - totalValueAdded; // negative = net gain overall
 
@@ -27282,61 +27386,61 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
       return `<span style="background:${bg};color:${color};font-size:10px;font-weight:600;padding:2px 7px;border-radius:10px;white-space:nowrap;">${label}</span>`;
     })() : `<span style="color:#C2B8AE;font-size:11px;">—</span>`;
     const thumb = photoOf(a)
-      ? `<img src="${photoOf(a)}" alt="${a.item}" style="width:36px;height:36px;object-fit:cover;border-radius:6px;border:1px solid #E8E0D0;display:block;" onerror="this.style.display='none'">`
+      ? `<img src="${escP(photoOf(a))}" alt="${escP(a.item)}" style="width:36px;height:36px;object-fit:cover;border-radius:6px;border:1px solid #E8E0D0;display:block;" data-hide="self">`
       : `<div style="width:36px;height:36px;border-radius:6px;background:#F4EDDF;border:1px dashed #C2B8AE;"></div>`;
     return `<tr>
       <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;">${thumb}</td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:600;color:#2A2723;">${a.item}${a.brand?`<div style="font-size:10px;font-weight:400;color:#8A8178;margin-top:1px;">${a.brand}${a.model?" · "+a.model:""}</div>`:""}${whereOf(a)?`<div style="font-size:10px;font-weight:500;color:#234A3D;margin-top:1px;">Location: ${escP(whereOf(a))}</div>`:""}</td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${a.category||"—"}</td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:600;color:#2A2723;">${escP(a.item)}${a.brand?`<div style="font-size:10px;font-weight:400;color:#8A8178;margin-top:1px;">${escP(a.brand)}${a.model?" · "+escP(a.model):""}</div>`:""}${whereOf(a)?`<div style="font-size:10px;font-weight:500;color:#234A3D;margin-top:1px;">Location: ${escP(whereOf(a))}</div>`:""}</td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${escP(a.category||"—")}</td>
       <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${a.install_date ? fmtDate(a.install_date) : "—"}</td>
       <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${a.last_serviced ? fmtDate(a.last_serviced) : "—"}</td>
       <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;">${warrantyCell}</td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;"><span style="background:${badgeBg};color:${badgeFg};font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;">${badge||a.condition||"—"}</span></td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;"><span style="background:${badgeBg};color:${badgeFg};font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;">${escP(badge||a.condition||"—")}</span></td>
     </tr>`;
   }).join("");
 
   const logRows = logs.map(l => `<tr>
     <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${fmtDate(l.service_date)}</td>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:500;color:#2A2723;">${l.description||"Service"}</td>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${l.vendor||"—"}</td>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#2A2723;text-align:right;">${l.cost ? "$"+Number(l.cost).toLocaleString() : "—"}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:500;color:#2A2723;">${escP(l.description||"Service")}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${escP(l.vendor||"—")}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#2A2723;text-align:right;">${l.cost ? usd(l.cost) : "—"}</td>
   </tr>`).join("");
 
   const taskRows = done.map(t => `<tr>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:500;color:#2A2723;">${t.title}</td>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${t.category||"—"}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:500;color:#2A2723;">${escP(t.title)}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${escP(t.category||"—")}</td>
     <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;">${t.due_date ? fmtDate(t.due_date) : "—"}</td>
   </tr>`).join("");
 
   const catRows = topCats.map(([cat, amt]) => `<tr>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#2A2723;">${cat}</td>
-    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:500;color:#2A2723;text-align:right;">$${Number(amt).toLocaleString()}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#2A2723;">${escP(cat)}</td>
+    <td style="padding:7px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:500;color:#2A2723;text-align:right;">${usd(amt)}</td>
   </tr>`).join("");
 
   const statusBg = { "Completed":"#EAF3DE", "In Progress":"#FAEEDA", "Planning":"#E9F0FA" };
   const statusFg = { "Completed":"#3B6D11", "In Progress":"#854F0B", "Planning":"#2E5A9C" };
-  const projectRows = projectRows_.map(({p, calc}) => {
+  const projectRows = projectRows_.map(({p, calc, logged}) => {
     const catLabel = roiCatsFor(roiData, p)[p.roi_category]?.label || p.roi_category;
     const scopeLabel = calc.scope?.label || "";
     const status = p.status || "Planning";
     const netLabel = calc.netCost < 0 ? `+$${Math.abs(calc.netCost).toLocaleString()} gain` : `$${calc.netCost.toLocaleString()}`;
     return `<tr>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:600;color:#2A2723;">${p.name||catLabel}${scopeLabel?`<div style="font-size:10px;font-weight:400;color:#8A8178;margin-top:1px;">${scopeLabel}</div>`:""}</td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;"><span style="background:${statusBg[status]||"#F4EDDF"};color:${statusFg[status]||"#5A534B"};font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;">${status}</span></td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;text-align:right;">$${calc.spend.toLocaleString()}</td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:600;color:#2A2723;">${escP(p.name||catLabel)}${scopeLabel?`<div style="font-size:10px;font-weight:400;color:#8A8178;margin-top:1px;">${escP(scopeLabel)}</div>`:""}</td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;"><span style="background:${statusBg[status]||"#F4EDDF"};color:${statusFg[status]||"#5A534B"};font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;">${escP(status)}</span></td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:#5A534B;text-align:right;">${logged > 0 ? usd(calc.spend) : "Not logged"}</td>
       <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:600;color:#234A3D;text-align:right;">$${calc.valueAdded.toLocaleString()}</td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:${calc.netCost<0?"#3B6D11":"#5A534B"};text-align:right;">${netLabel}</td>
-      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:700;color:#234A3D;text-align:right;">${calc.effectiveROI}%</td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;color:${calc.netCost<0?"#3B6D11":"#5A534B"};text-align:right;">${logged > 0 ? netLabel : "—"}</td>
+      <td style="padding:8px 6px;border-bottom:1px solid #E8E0D0;font-size:12px;font-weight:700;color:#234A3D;text-align:right;">${logged > 0 ? calc.effectiveROI + "%" : "—"}</td>
     </tr>`;
   }).join("");
 
   // ── Photo gallery cards ──
   const photoCards = assetsWithPhotos.map(a => `
     <div style="break-inside:avoid;background:#fff;border:1px solid #E8E0D0;border-radius:10px;overflow:hidden;">
-      <img src="${photoOf(a)}" alt="${a.item}" style="width:100%;height:160px;object-fit:cover;display:block;" onerror="this.parentElement.style.display='none'">
+      <img src="${escP(photoOf(a))}" alt="${escP(a.item)}" style="width:100%;height:160px;object-fit:cover;display:block;" data-hide="card">
       <div style="padding:10px 12px;">
-        <div style="font-size:12px;font-weight:700;color:#2A2723;">${a.item}</div>
-        <div style="font-size:11px;color:#8A8178;margin-top:2px;">${[a.brand,a.model].filter(Boolean).join(" · ")||a.category||""}</div>
+        <div style="font-size:12px;font-weight:700;color:#2A2723;">${escP(a.item)}</div>
+        <div style="font-size:11px;color:#8A8178;margin-top:2px;">${escP([a.brand,a.model].filter(Boolean).join(" · ")||a.category||"")}</div>
         ${whereOf(a)?`<div style="font-size:10px;color:#234A3D;margin-top:3px;">Location: ${escP(whereOf(a))}</div>`:""}
         ${a.install_date?`<div style="font-size:10px;color:#A8A09A;margin-top:3px;">Installed ${fmtDate(a.install_date)}</div>`:""}
         ${a.expiry_date?`<div style="font-size:10px;color:#A8A09A;margin-top:1px;">Warranty ${new Date(a.expiry_date+"T00:00:00")>now?"until":"expired"} ${fmtDate(a.expiry_date)}</div>`:""}
@@ -27357,11 +27461,14 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Home History Report — ${addr}</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: blob:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'">
+<title>Home History Report — ${escP(addr)}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: 'Helvetica Neue', Arial, sans-serif; background: #F4EDDF; color: #2A2723; }
   .print-btn { position: fixed; top: 20px; right: 20px; background: #C16140; color: #fff; border: none; padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; z-index: 999; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+  .back-btn { right: auto; left: 20px; background: #fff; color: #234A3D; border: 1.5px solid #234A3D; }
+  @media screen and (max-width: 1180px) { body { padding-top: 64px; } }
   .page { background: #fff; max-width: 800px; margin: 24px auto; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 24px rgba(0,0,0,.08); }
   .cover { background: #234A3D; padding: 48px 40px 36px; }
   .cover-label { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: rgba(244,237,223,.45); margin-bottom: 10px; }
@@ -27405,16 +27512,17 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
 </style>
 </head>
 <body>
-<button class="print-btn" onclick="window.print()">⬇ Save as PDF</button>
+<button type="button" class="print-btn back-btn" id="sw-back">&larr; Back to Steadwell</button>
+<button type="button" class="print-btn" id="sw-print">⬇ Save as PDF</button>
 <div class="page">
 
-  ${photoUrl ? `<img class="cover-photo" src="${photoUrl}" alt="${addr}" onerror="this.style.display='none'">` : ""}
+  ${photoUrl ? `<img class="cover-photo" src="${escP(photoUrl)}" alt="${escP(addr)}" data-hide="self">` : ""}
   <!-- Cover -->
   <div class="cover">
     <div class="cover-label">Home History Report</div>
-    <div class="cover-addr">${addr}</div>
-    <div class="cover-sub">Prepared by ${owner||"Homeowner"} · ${today}</div>
-    <div class="cover-specs">${specs.map(s=>`<span class="spec-chip">${s}</span>`).join("")}</div>
+    <div class="cover-addr">${escP(addr)}</div>
+    <div class="cover-sub">Prepared by ${escP(owner||"Homeowner")} · ${today}</div>
+    <div class="cover-specs">${specs.map(s=>`<span class="spec-chip">${escP(s)}</span>`).join("")}</div>
     ${zest||lastSale ? `<div class="cover-foot">
       ${zest ? `<div><div class="cover-val-lbl">Estimated value</div><div class="cover-val-num">${zest}</div></div>` : ""}
       <div class="cover-meta">${lastSale?`Last sale: ${lastSale}<br>`:""}Generated by Steadwell</div>
@@ -27436,10 +27544,10 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
   ${projectRows_.length > 0 ? `<div class="section">
     <div class="sec-title">Home Improvement Projects &amp; Value Added</div>
     <div class="stats-row" style="margin-bottom:18px;">
-      <div class="stat-card"><div class="stat-val">${projectRows_.length}</div><div class="stat-lbl">Projects completed</div></div>
-      <div class="stat-card"><div class="stat-val">$${Math.round(totalProjectSpend).toLocaleString()}</div><div class="stat-lbl">Total invested</div></div>
+      <div class="stat-card"><div class="stat-val">${projectRows_.length}</div><div class="stat-lbl">${projectRows_.length === 1 ? "Project" : "Projects"} completed</div></div>
+      <div class="stat-card"><div class="stat-val">${totalProjectSpend > 0 ? "$" + Math.round(totalProjectSpend).toLocaleString() : "Not logged"}</div><div class="stat-lbl">${totalProjectSpend > 0 && !allLogged ? "Invested, where logged" : "Total invested"}</div></div>
       <div class="stat-card" style="background:#EAF3DE;"><div class="stat-val" style="color:#3B6D11;">$${Math.round(totalValueAdded).toLocaleString()}</div><div class="stat-lbl">Est. value added</div></div>
-      <div class="stat-card" style="${totalNetPosition<0?'background:#EAF3DE;':''}"><div class="stat-val" style="${totalNetPosition<0?'color:#3B6D11;':''}">${totalNetPosition<0?"+$"+Math.round(Math.abs(totalNetPosition)).toLocaleString():"$"+Math.round(totalNetPosition).toLocaleString()}</div><div class="stat-lbl">${totalNetPosition<0?"Net gain":"Net cost"}</div></div>
+      ${allLogged ? `<div class="stat-card" style="${totalNetPosition<0?'background:#EAF3DE;':''}"><div class="stat-val" style="${totalNetPosition<0?'color:#3B6D11;':''}">${totalNetPosition<0?"+$"+Math.round(Math.abs(totalNetPosition)).toLocaleString():"$"+Math.round(totalNetPosition).toLocaleString()}</div><div class="stat-lbl">${totalNetPosition<0?"Net gain":"Net cost"}</div></div>` : ""}
     </div>
     <table>
       <thead><tr>
@@ -27525,6 +27633,13 @@ async function generateHomeHistoryReport({ profile, warranties = [], serviceLogs
     <span class="footer-txt">${today}</span>
   </div>
 </div>
+<script nonce="${nonce}">
+(function(){var APP=${JSON.stringify(window.location.origin + "/")};
+document.getElementById('sw-print').addEventListener('click',function(){window.print();});
+document.getElementById('sw-back').addEventListener('click',function(){window.close();setTimeout(function(){location.href=APP;},300);});
+document.querySelectorAll('img[data-hide]').forEach(function(m){function gone(){(m.getAttribute('data-hide')==='card'?m.parentElement:m).style.display='none';}if(m.complete&&m.src&&!m.naturalWidth)gone();m.addEventListener('error',gone);});
+})();
+<\/script>
 </body>
 </html>`;
 
@@ -28569,39 +28684,40 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   const checkinData        = (() => { try { const v = profile?.checkin_data;        return v&&typeof v==="object"&&!Array.isArray(v)?v:typeof v==="string"?JSON.parse(v):{}; } catch { return {}; } })();
 
   // Save helpers for new insurance fields
-  const saveAdditionalPolicies = async (policies) => {
-    const { error } = await supabase.from("profiles").update({ additional_policies: policies }).eq("id", profile.id);
-    if (!error) setProfile(p => ({...p, additional_policies: policies}));
-    return !error;
+  // An update the database does not allow changes no row and reports no error, so "saved" means a row came back.
+  const saveHomeFields = async (fields) => {
+    const { data, error } = await supabase.from("profiles").update(fields).eq("id", profile.id).select("id");
+    const ok = !error && Array.isArray(data) && data.length > 0;
+    if (ok) setProfile(p => ({...p, ...fields}));
+    return ok;
   };
+  const HOME_SAVE_FAILED = profile?._shared ? "This couldn't be changed from your account. Ask the home's owner to make the change." : "Couldn't save this. Check your connection and try again.";
+  const saveAdditionalPolicies = (policies) => saveHomeFields({ additional_policies: policies });
 
-  const saveClaimLog = async (log) => {
-    const { error } = await supabase.from("profiles").update({ claim_log: log }).eq("id", profile.id);
-    if (!error) setProfile(p => ({...p, claim_log: log}));
-    return !error;
-  };
+  const saveClaimLog = (log) => saveHomeFields({ claim_log: log });
 
-  const saveCheckinData = async (data) => {
-    const { error } = await supabase.from("profiles").update({ checkin_data: data }).eq("id", profile.id);
-    if (!error) setProfile(p => ({...p, checkin_data: data}));
-    return !error;
-  };
+  const saveCheckinData = (data) => saveHomeFields({ checkin_data: data });
 
   // Add / edit / delete additional policy
   const openAddPolicy   = ()    => { setPolicyData({type:"flood"}); setAddPolicyModal(true); };
   const openEditPolicy  = (i)   => { setPolicyData({...additionalPolicies[i]}); setEditPolicyIdx(i); setEditPolicyModal(true); };
+  const policyProblem   = (d) => {
+    // The type is always filled in, so a policy needs at least one detail of its own.
+    const has = Object.entries(d).some(([k,v]) => !["type","id"].includes(k) && !k.startsWith("_") && String(v ?? "").trim() !== "");
+    return (!has ? "Add the insurance company or another detail first" : "") || moneyProblem(d.premium, "Premium") || (Number(d.coverage) < 0 ? "Coverage amount can't be negative" : "");
+  };
+  const [insDelete, setInsDelete] = useState(null);   // { kind: "policy" | "claim", at }
   const saveAddPolicy   = async () => {
-    if (!policyData.company && !policyData.type) return;
-    if (policyData.premium!=="" && policyData.premium!=null && Number(policyData.premium) < 0) { toast("Premium can't be negative","error"); return; }
+    { const bad = policyProblem(policyData); if (bad) { toast(bad,"error"); return; } }
     const updated = [...additionalPolicies, {...policyData, id: Date.now()}];
     if (await saveAdditionalPolicies(updated)) { toast("Policy added ✓"); setAddPolicyModal(false); refetchInsuranceDocs(); }
-    else toast("Error saving","error");
+    else toast(HOME_SAVE_FAILED,"error");
   };
   const saveEditPolicy  = async () => {
-    if (policyData.premium!=="" && policyData.premium!=null && Number(policyData.premium) < 0) { toast("Premium can't be negative","error"); return; }
+    { const bad = policyProblem(policyData); if (bad) { toast(bad,"error"); return; } }
     const updated = additionalPolicies.map((p,i) => i===editPolicyIdx ? {...policyData} : p);
     if (await saveAdditionalPolicies(updated)) { toast("Policy updated ✓"); setEditPolicyModal(false); }
-    else toast("Error saving","error");
+    else toast(HOME_SAVE_FAILED,"error");
   };
   const deletePolicy    = async (i) => {
     const updated = additionalPolicies.filter((_,idx) => idx!==i);
@@ -28611,11 +28727,11 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
 
   // Add claim entry
   const saveClaimEntry = async () => {
-    if (!claimData.description?.trim()) return;
+    if (!claimData.description?.trim()) { toast("Add a short description","error"); return; }
     const entry = {...claimData, id: Date.now(), created_at: new Date().toISOString()};
     const updated = [entry, ...claimLog];
     if (await saveClaimLog(updated)) { toast("Entry logged ✓"); setAddClaimModal(false); setClaimData({}); }
-    else toast("Error saving","error");
+    else toast(HOME_SAVE_FAILED,"error");
   };
   const deleteClaimEntry = async (id) => {
     const updated = claimLog.filter(e => e.id !== id);
@@ -28688,7 +28804,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
 
   // Coverage gap calculation — rebuild cost estimate
   const dwellingCoverage = Number(profile?.ins_dwelling_coverage || 0);
-  const sqft = Number(profile?.sqft || 0);
+  const sqft = plainNumber(profile?.sqft) || 0;
   const EST_REBUILD_PER_SQFT = 243; // avg US rebuild cost/sqft 2026
   const estimatedRebuild = sqft > 0 ? sqft * EST_REBUILD_PER_SQFT : 0;
   const coverageGap = dwellingCoverage > 0 && estimatedRebuild > 0 ? estimatedRebuild - dwellingCoverage : null;
@@ -28722,7 +28838,9 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   const openEditOld = () => { setEditData({...profile}); setModal(true); }; // setup banner only
 
   const save = async () => {
-    const payload = {...editData};
+    const checked = homeDetailsCheck(editData);
+    if (checked.error) { toast(checked.error,"error"); return; }
+    const payload = {...editData, ...checked.values};
     Object.keys(payload).forEach(k => { if (k.startsWith("_")) delete payload[k]; });   // app-only flags (_shared, _role) are not columns
     if (typeof payload.tax_history === "object") payload.tax_history = JSON.stringify(payload.tax_history);
     if (typeof payload.price_history === "object") payload.price_history = JSON.stringify(payload.price_history);
@@ -28756,13 +28874,13 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
       if(!error) {
         const unused = replacedHomePhoto(userId, profile.id, profile.user_photo_url, editData.user_photo_url);
         if (unused) supabase.storage.from("home-photos").remove([unused]);
-        setProfile({...editData,...Object.fromEntries(LOOKED_UP_FIELDS.map(k=>[k,payload[k]])),last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓");
+        setProfile({...editData,...checked.values,...Object.fromEntries(LOOKED_UP_FIELDS.map(k=>[k,payload[k]])),last_sale_price:payload.last_sale_price,last_sale_date:payload.last_sale_date,id:profile.id}); toast("Home profile saved ✓");
       }
-      else toast("Error saving","error");
+      else { toast("Couldn't save the home details. Check your connection and try again.","error"); return; }
     } else {
       const {data,error} = await supabase.from("profiles").insert([{...payload,user_id:userId}]).select();
-      if(!error&&data) { setProfile({...editData,id:data[0].id}); toast("Home profile saved ✓"); }
-      else toast("Error saving","error");
+      if(!error&&data) { setProfile({...editData,...checked.values,id:data[0].id}); toast("Home profile saved ✓"); }
+      else { toast("Couldn't save the home details. Check your connection and try again.","error"); return; }
     }
     setModal(false); setEditModal(false);
   };
@@ -28775,6 +28893,9 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
     const premiumNum    = insData.ins_premium!=="" && insData.ins_premium!=null ? Number(insData.ins_premium) : null;
     const deductibleNum = insData.ins_deductible!=="" && insData.ins_deductible!=null ? Number(insData.ins_deductible) : null;
     const dwellingNum   = insData.ins_dwelling_coverage!=="" && insData.ins_dwelling_coverage!=null ? Number(insData.ins_dwelling_coverage) : null;
+    const anyIns = ["ins_policy_number","ins_agent_name","ins_agent_phone","ins_premium","ins_deductible","ins_dwelling_coverage","ins_personal_property","ins_liability_coverage","ins_loss_of_use","ins_renewal_date"].some(k => String(insData[k] ?? "").trim() !== "");
+    if (anyIns && !insData.ins_company?.trim()) { toast("Add the insurance company","error"); return; }
+    if (insData.ins_agent_phone?.trim() && insData.ins_agent_phone !== profile?.ins_agent_phone && !AGENT_PHONE_OK.test(insData.ins_agent_phone.trim())) { toast("Agent phone doesn't look like a phone number","error"); return; }
     if (premiumNum!=null && premiumNum < 0) { toast("Annual premium can't be negative","error"); return; }
     if (deductibleNum!=null && deductibleNum < 0) { toast("Deductible can't be negative","error"); return; }
     if (deductibleNum!=null && dwellingNum!=null && deductibleNum > dwellingNum) { toast("Deductible can't be larger than the dwelling coverage","error"); return; }
@@ -28794,9 +28915,8 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
       ins_document_id:        insData.ins_document_id||null,
     };
     if(profile?.id) {
-      const {error} = await supabase.from("profiles").update(insFields).eq("id",profile.id).eq("user_id",userId);
-      if(!error) { setProfile({...profile,...insFields}); toast("Insurance saved ✓"); refetchInsuranceDocs(); }
-      else toast("Error saving","error");
+      if (await saveHomeFields(insFields)) { toast("Insurance saved ✓"); refetchInsuranceDocs(); }
+      else { toast(HOME_SAVE_FAILED,"error"); return; }
     }
     setInsModal(false); setEditModal(false);
   };
@@ -28956,12 +29076,11 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
   const activeW   = getWarrantyBuckets(warranties).covered;
 
   // Potential value added — recomputes reactively when roiData arrives from Supabase.
-  // Includes ALL projects with an roi_category, regardless of status or whether
-  // expenses are linked yet (falls back to typical cost for the scope/category).
+  // Counts finished projects only: work still being planned or done has not added value yet.
   const totalValueAdded = useMemo(() => {
     if (!roiData?.categories || !projects?.length) return 0;
     return projects.reduce((sum, p) => {
-      if (!p.roi_category || !roiData.categories[p.roi_category]) return sum;
+      if (p.status !== "Completed" || !p.roi_category || !roiData.categories[p.roi_category]) return sum;
       const spent = expenses.filter(e => e.project_id === p.id).reduce((s,e) => s+Number(e.amount||0), 0);
       const mult = roiRegionalFor(roiData, p, profile?.address);
       const calc = computeProjectROI(roiCatsFor(roiData, p), p.roi_category, spent > 0 ? spent : null, !!p.roi_diy, p.roi_scope, mult, { homeValue: Number(profile?.zestimate) || 0, aiMultiplier: p.roi_ai_multiplier });
@@ -29019,7 +29138,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
           profile?.year && { value: profile.year, label: homeAge ? `Built · ${homeAge}yr` : "Built" },
           profile?.bedrooms && { value: profile.bedrooms, label: "Beds" },
           profile?.bathrooms && { value: profile.bathrooms, label: "Baths" },
-          profile?.sqft && { value: Number(profile.sqft).toLocaleString(), label: "Sqft" },
+          plainNumber(profile?.sqft) > 0 && { value: plainNumber(profile.sqft).toLocaleString(), label: "Sqft" },
         ].filter(Boolean);
 
         return (
@@ -29121,7 +29240,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
                 <div className="pw-value-stats">
                   {lastSalePrice>0&&<div style={{textAlign:"left"}}><div style={{fontFamily:"'Fraunces',serif",fontSize:".88rem",fontWeight:700,color:"#F4EDDF"}}>{fmt$(lastSalePrice)}</div><div style={{fontSize:".58rem",color:"rgba(244,237,223,.4)",textTransform:"uppercase",letterSpacing:".05em",fontWeight:700}}>Purchased</div></div>}
                   {Number(profile?.rent_zestimate)>0&&<div style={{textAlign:"left"}}><div style={{fontFamily:"'Fraunces',serif",fontSize:".88rem",fontWeight:700,color:"#F4EDDF"}}>{fmt$(profile.rent_zestimate)}/mo</div><div style={{fontSize:".58rem",color:"rgba(244,237,223,.4)",textTransform:"uppercase",letterSpacing:".05em",fontWeight:700}}>Rent est.</div></div>}
-                  {Number(profile?.sqft)>0&&zestimate>0&&<div style={{textAlign:"left"}}><div style={{fontFamily:"'Fraunces',serif",fontSize:".88rem",fontWeight:700,color:"#F4EDDF"}}>{fmt$(Math.round(zestimate/Number(profile.sqft)))}/sqft</div><div style={{fontSize:".58rem",color:"rgba(244,237,223,.4)",textTransform:"uppercase",letterSpacing:".05em",fontWeight:700}}>Per sqft</div></div>}
+                  {plainNumber(profile?.sqft)>0&&zestimate>0&&<div style={{textAlign:"left"}}><div style={{fontFamily:"'Fraunces',serif",fontSize:".88rem",fontWeight:700,color:"#F4EDDF"}}>{fmt$(Math.round(zestimate/Number(profile.sqft)))}/sqft</div><div style={{fontSize:".58rem",color:"rgba(244,237,223,.4)",textTransform:"uppercase",letterSpacing:".05em",fontWeight:700}}>Per sqft</div></div>}
                 </div>
               </div>
             )}
@@ -29186,7 +29305,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
             {[
               {label:"Type",       val:profile?.type},
               {label:"Year built", val:profile?.year},
-              {label:"Square feet",val:profile?.sqft?Number(profile.sqft).toLocaleString()+" sqft":null},
+              {label:"Square feet",val:plainNumber(profile?.sqft)>0?plainNumber(profile.sqft).toLocaleString()+" sqft":null},
               {label:"Lot size",   val:profile?.lot_size},
               {label:"Bedrooms",   val:profile?.bedrooms},
               {label:"Bathrooms",  val:profile?.bathrooms},
@@ -29713,7 +29832,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
                             {rStatus==="soon"&&<span style={{fontSize:".68rem",fontWeight:700,color:"var(--warn)",background:"var(--warn-bg)",padding:"2px 6px",borderRadius:7}}>⚠ {renewal}d</span>}
                             {rStatus==="urgent"&&<span style={{fontSize:".68rem",fontWeight:700,color:"#B0432B",background:"#F7E0DA",padding:"2px 6px",borderRadius:7}}>🚨</span>}
                             <button onClick={()=>openEditPolicy(i)} style={{background:"none",border:"none",fontSize:".8rem",fontWeight:700,color:"var(--pine)",cursor:"pointer",fontFamily:"inherit",flexShrink:0,padding:"0 .25rem"}}>Edit</button>
-                            <button onClick={()=>deletePolicy(i)} style={{background:"none",border:"none",fontSize:".8rem",fontWeight:700,color:"#B0432B",cursor:"pointer",fontFamily:"inherit",flexShrink:0,padding:"0 .25rem"}}>✕</button>
+                            <button aria-label={`Remove ${pt.label} policy`} onClick={()=>setInsDelete({kind:"policy",at:i})} style={{background:"none",border:"none",fontSize:".8rem",fontWeight:700,color:"#B0432B",cursor:"pointer",fontFamily:"inherit",flexShrink:0,padding:"0 .25rem"}}>✕</button>
                           </div>
                         );
                       })}
@@ -29758,7 +29877,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
                         <div style={{fontSize:".9rem",fontWeight:700,marginBottom:".15rem"}}>{entry.description}</div>
                         {entry.notes&&<div style={{fontSize:".8rem",color:"#7A7370",lineHeight:1.4}}>{entry.notes}</div>}
                       </div>
-                      <button onClick={()=>deleteClaimEntry(entry.id||i)} style={{background:"none",border:"none",fontSize:".75rem",color:"#B0432B",cursor:"pointer",fontFamily:"inherit",flexShrink:0,alignSelf:"flex-start",padding:".2rem 0"}}>✕</button>
+                      <button aria-label="Remove this entry" onClick={()=>setInsDelete({kind:"claim",at:entry.id||i})} style={{background:"none",border:"none",fontSize:".75rem",color:"#B0432B",cursor:"pointer",fontFamily:"inherit",flexShrink:0,alignSelf:"flex-start",padding:".2rem 0"}}>✕</button>
                     </div>
                   ))}
                   </>
@@ -29814,7 +29933,8 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
               {ico:"📬", name:"Email inbox",      desc:gmailCodeWaiting?"Gmail code waiting for you":pendingCaptures.length>0?`${pendingCaptures.length} item${pendingCaptures.length>1?"s":""} to review`:"Forward receipts & docs to Steadwell", action:()=>setShowEmailInbox(true)},
               {ico:"🏡", name:"Refresh data",     desc:"Re-pull value, sale price, schools & tax", action:async()=>{ toast("Fetching property data…"); await refreshPropertyData(); }},
             ].map(t=>(
-              <div key={t.name} onClick={t.action}
+              <div key={t.name} role="button" tabIndex={0} onClick={t.action}
+                onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); t.action&&t.action(); } }}
                 style={{background:"var(--cream)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:".85rem .9rem",display:"flex",flexDirection:"column",gap:".5rem",cursor:"pointer",transition:"border-color .15s",minHeight:90}}
                 onMouseEnter={e=>e.currentTarget.style.borderColor="var(--pine)"}
                 onMouseLeave={e=>e.currentTarget.style.borderColor="var(--stone)"}>
@@ -30016,6 +30136,7 @@ function Profile({ emailUnverified=false, profile, setProfile, tasks, setTasks, 
           </div>
         </div>
       )}
+      {insDelete && <Confirm message={insDelete.kind==="policy" ? "This policy will be removed. It can't be restored afterwards." : "This claim log entry will be removed. It can't be restored afterwards."} onCancel={()=>setInsDelete(null)} onConfirm={()=>{ const d=insDelete; setInsDelete(null); if(d.kind==="policy") deletePolicy(d.at); else deleteClaimEntry(d.at); }}/>}
       {insModal && <Modal title={profile?.ins_company?"Edit Insurance":"Add Insurance"} onClose={()=>setInsModal(false)} onSave={saveIns}><InsuranceForm data={insData} onChange={setInsData} planData={planData} onUpgrade={onUpgrade} userId={userId}/></Modal>}
     </div>
   );
@@ -31339,11 +31460,12 @@ function CalendarTab({ tasks, setTasks, warranties, profile, serviceLogs=[], toa
   // ── add task from day ────────────────────────────────────────────────────
   const openAdd = () => { setAddData({ due_date:selDate, priority:"Medium", status:"Scheduled" }); setShowAdd(true); };
   const saveAdd = async () => {
-    if (!addData.title?.trim()) return;
+    if (!addData.title?.trim()) { toast("Please enter a task title","error"); return; }
     setSaving(true);
     const payload = { title:addData.title.trim(), due_date:addData.due_date||selDate, status:"Scheduled", priority:addData.priority||"Medium", category:addData.category||"Other", notes:"", user_id:userId, property_id:propertyId };
     const { data, error } = await supabase.from("tasks").insert([payload]).select();
     if (!error && data) { setTasks(p=>[data[0],...p]); toast("Task created ✓"); setShowAdd(false); setAddData({}); }
+    else toast("Couldn't save this task. Check your connection and try again.","error");
     setSaving(false);
   };
 
@@ -31380,7 +31502,8 @@ function CalendarTab({ tasks, setTasks, warranties, profile, serviceLogs=[], toa
     setSaving(true);
     const rows = selected.map(it => ({ title:it.title, due_date:it.date, status:"Scheduled", priority:it.priority||"Medium", category:it.category, notes:it.notes||"", user_id:userId, property_id:propertyId }));
     const { data, error } = await supabase.from("tasks").insert(rows).select();
-    if (!error && data) { setTasks(p=>[...data,...p]); toast(`${data.length} tasks scheduled ✓`); setShowGen(false); }
+    if (!error && data) { setTasks(p=>[...data,...p]); toast(`${data.length} task${data.length===1?"":"s"} scheduled ✓`); setShowGen(false); }
+    else toast("Couldn't save these tasks. Check your connection and try again.","error");
     setSaving(false);
   };
 
@@ -31708,7 +31831,7 @@ function CalendarTab({ tasks, setTasks, warranties, profile, serviceLogs=[], toa
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={()=>setShowGen(false)}>Cancel</button>
               <button className="btn btn-rust" onClick={saveSchedule} disabled={!Object.values(genChecked).some(Boolean)||saving}>
-                {saving ? "Creating…" : `Create ${Object.values(genChecked).filter(Boolean).length} Tasks`}
+                {saving ? "Creating…" : (n => `Create ${n} Task${n===1?"":"s"}`)(Object.values(genChecked).filter(Boolean).length)}
               </button>
             </div>
           </div>
@@ -32355,6 +32478,8 @@ function warrantyPill(d) {
 }
 
 function WarrantiesCenter({ warranties, onClose, onAdd, onOpen }) {
+  useBodyScrollLock();
+  useEscape(onClose);
   const b = getWarrantyBuckets(warranties);
   const [filter, setFilter] = useState(null);       // null = everything, else a section key
   const [expOpen, setExpOpen] = useState(null);     // null = auto (open only when nothing else to show)
@@ -32635,6 +32760,8 @@ export default function App() {
   const [pendingSelectedAsset, setPendingSelectedAsset] = useState(null);
   const [pendingSelectedExpense, setPendingSelectedExpense] = useState(null);
   const [pendingNewProject, setPendingNewProject] = useState(null);
+  const [quickAdd, setQuickAdd] = useState({ task: 0, expense: 0, asset: 0 });   // counts up each time a dashboard quick button is pressed
+  const onQuickAdd = (kind) => { setTab({ task: "tasks", expense: "expenses", asset: "warranties" }[kind]); setQuickAdd(q => ({ ...q, [kind]: q[kind] + 1 })); };
   const [pendingSelectedTask, setPendingSelectedTask] = useState(null);
   const [pendingListTask, setPendingListTask] = useState(null);   // a project list item on its way into the New Task form
   const [plistVersion, setPlistVersion] = useState(0);            // tells the project list to reload
@@ -33590,10 +33717,10 @@ export default function App() {
             <>
               <LoadErrorBar what={loadErr} onRetry={retryLoad} busy={loadRetrying}/>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
-              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
-              <div style={{display:tab==="tasks"?"block":"none"}}><Tasks key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} pendingListTask={pendingListTask} onClearPendingListTask={()=>setPendingListTask(null)} onListTaskSaved={async (itemId,taskId)=>{ const ok = await plistMarkMoved(itemId,"task",taskId); if(!ok) toast("Task created, but the item is still on your list. Remove it there.","error"); setPlistVersion(v=>v+1); }} onListTaskClosed={()=>setTab("expenses")} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
-              <div style={{display:tab==="warranties"?"block":"none"}}><Assets key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
-              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} fcOverrides={fcInfo.overrides || {}} onFixedCostsChanged={runFixedPosting} allProfiles={allProfiles}/></div>
+              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard onQuickAdd={onQuickAdd} key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="tasks"?"block":"none"}}><Tasks openNewSignal={quickAdd.task} key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} pendingListTask={pendingListTask} onClearPendingListTask={()=>setPendingListTask(null)} onListTaskSaved={async (itemId,taskId)=>{ const ok = await plistMarkMoved(itemId,"task",taskId); if(!ok) toast("Task created, but the item is still on your list. Remove it there.","error"); setPlistVersion(v=>v+1); }} onListTaskClosed={()=>setTab("expenses")} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
+              <div style={{display:tab==="warranties"?"block":"none"}}><Assets openNewSignal={quickAdd.asset} key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
+              <div style={{display:tab==="expenses"?"block":"none"}}><Expenses openNewSignal={quickAdd.expense} key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} fcOverrides={fcInfo.overrides || {}} onFixedCostsChanged={runFixedPosting} allProfiles={allProfiles}/></div>
               <div style={{display:tab==="profile"?"block":"none"}}><Profile key={activePropertyId} emailUnverified={session?.user?.app_metadata?.email_verified === false} profile={profile} setProfile={setProfile} tasks={tasks} setTasks={setTasks} expenses={expenses} warranties={warranties} serviceLogs={serviceLogs} projects={projects} toast={toast} userId={uid} userEmail={session?.user?.email} propertyId={activePropertyId} onNavigate={setTab} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onCheckout={startCheckout} onShowDocs={()=>setShowDocs(true)} onShowContractors={()=>setShowContractors(true)} contractors={contractors} autoOpenSetup={autoOpenSetup} onSetupOpened={()=>setAutoOpenSetup(false)} showSetup={showSetup} setShowSetup={setShowSetup} allProfiles={allProfiles} onSwitchProperty={switchProperty} onAddProperty={()=>setShowAddProperty(true)} onOpenPeople={()=>setPeopleOpen(true)} onHomeRemoved={handleHomeRemoved} onOpenWarrantyTracker={()=>setShowWarrantyModule(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} onOpenNewAsset={(prefill)=>{setPendingNewAsset(prefill);setTab("warranties");}} onOpenExpense={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedExpense(id);setTab("expenses");}} onViewAsset={(id)=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(false);setPendingSelectedAsset(id);setTab("warranties");}} onExpenseAdded={(row)=>setExpenses(prev=>[row,...prev.filter(e=>e.id!==row.id)])} onAssetAdded={(row)=>setWarranties(prev=>[row,...prev.filter(w=>w.id!==row.id)])}/></div>
             </>
           )}
@@ -35052,7 +35179,7 @@ function AgentSetupPage() {
   };
 
   const uploadFile = async (file, path) => {
-    const { data, error } = await supabase.storage.from("agent-assets").upload(path, file, { upsert: true, contentType: file.type });
+    const { data, error } = await supabase.storage.from("agent-assets").upload(path, file, { upsert: false, contentType: file.type });
     if (error) throw error;
     const { data: { publicUrl } } = supabase.storage.from("agent-assets").getPublicUrl(path);
     return publicUrl;
@@ -35076,12 +35203,14 @@ function AgentSetupPage() {
       if (logo)     updates.logo_url     = await uploadFile(logo,     `${token}/logo-${Date.now()}.${logo.name.split(".").pop()}`);
 
       // Write profile fields through edge function — validates token server-side
+      const setupToken = (await supabase.auth.getSession()).data?.session?.access_token;
       const res = await fetch("https://hjkyameroqufaojuerns.supabase.co/functions/v1/agent-setup-save", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(setupToken ? { "Authorization": `Bearer ${setupToken}` } : {}) },
         body: JSON.stringify({ token, updates }),
       });
       const result = await res.json();
+      if (result.code === "sign_in_required") { setErr("Your profile is already set up. Sign in at trysteadwell.app/agent-portal to change it."); return; }
       if (!res.ok) throw new Error(result.error || "Failed to save profile");
       setDone(true);
     } catch (e) { setErr("Something went wrong uploading your files. Try again or email hello@trysteadwell.app."); }
@@ -35392,10 +35521,9 @@ function AgentPortalPage() {
         if (data.headshot_url) setHeadshotPreview(data.headshot_url);
         if (data.logo_url) setLogoPreview(data.logo_url);
 
-        // History still goes through the existing agent-setup-save GET,
-        // keyed by the agent's own token field (unchanged downstream) --
-        // only the access check above changed, not this.
-        fetch(`${BASE_FN}/agent-setup-save?token=${encodeURIComponent(data.token)}&include=history`)
+        // The client list is only for the signed-in agent, so the request carries
+        // their session. The agent code alone is not enough (gift links reveal it).
+        fetch(`${BASE_FN}/agent-setup-save?token=${encodeURIComponent(data.token)}&include=history`, { headers: { "Authorization": `Bearer ${session.access_token}` } })
           .then(r => r.json())
           .then(({ sends: s, redemptions: r }) => {
             setSends(s || []);
@@ -35423,7 +35551,7 @@ function AgentPortalPage() {
   };
 
   const uploadFile = async (file, path) => {
-    const { data, error } = await supabase.storage.from("agent-assets").upload(path, file, { upsert: true, contentType: file.type });
+    const { data, error } = await supabase.storage.from("agent-assets").upload(path, file, { upsert: false, contentType: file.type });
     if (error) throw error;
     const { data: { publicUrl } } = supabase.storage.from("agent-assets").getPublicUrl(path);
     return publicUrl;
@@ -35446,7 +35574,7 @@ function AgentPortalPage() {
       if (logo)     updates.logo_url     = await uploadFile(logo,     `${agent.token}/logo-${Date.now()}.${logo.name.split(".").pop()}`);
       const res = await fetch(`${BASE_FN}/agent-setup-save`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${(await supabase.auth.getSession()).data?.session?.access_token || session?.access_token || ""}` },
         body: JSON.stringify({ token: agent.token, updates }),
       });
       const result = await res.json();
@@ -35464,7 +35592,7 @@ function AgentPortalPage() {
   const sendGiftTo = async (client_name, client_email, personal_note) => {
     const res = await fetch(`${BASE_FN}/send-gift-email`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${(await supabase.auth.getSession()).data?.session?.access_token || session?.access_token || ""}` },
       body: JSON.stringify({
         agent_token: agent.token,
         client_name: client_name.trim(),
@@ -35527,7 +35655,7 @@ function AgentPortalPage() {
     try {
       const res = await fetch(`${BASE_FN}/gift-crm-update`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${(await supabase.auth.getSession()).data?.session?.access_token || session?.access_token || ""}` },
         body: JSON.stringify({ agent_token: agent.token, send_id: sendId, notes: crmForm.notes, crm_status: crmForm.crm_status }),
       });
       const d = await res.json();
@@ -44428,7 +44556,7 @@ function CostForecastWidget({ warranties, planData, onUpgrade }) {
           <>
             <span style={{fontSize:".74rem",color:"#7A7370"}}>5-year projected: <strong style={{color:"var(--dark)"}}>{fmt(fiveYearTotal)}</strong></span>
             {hasReplacements
-              ? <span style={{fontSize:".72rem",color:"#C16140",fontWeight:600}}>{yearBuckets.filter(b=>b.items.length>0).length} replacement(s) due</span>
+              ? <span style={{fontSize:".72rem",color:"#C16140",fontWeight:600}}>{(n=>`${n} replacement${n===1?"":"s"} due`)(yearBuckets.reduce((t,b)=>t+b.items.length,0))}</span>
               : <span style={{fontSize:".72rem",color:"#A8A09A"}}>Add asset ages to see replacements</span>}
           </>
         )}
