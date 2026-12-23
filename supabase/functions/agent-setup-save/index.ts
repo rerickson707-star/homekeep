@@ -18,6 +18,18 @@ const CORS = {
 // Only these fields can be written by the agent — everything else is admin-only
 const ALLOWED_FIELDS = ["display_name", "title", "phone", "agent_email", "license", "headshot_url", "logo_url", "onboarded_at"];
 
+// The agent code is not a secret: every gift link reveals it. It is fine for showing the agent's public card, but the client list,
+// and changes to a profile whose agent has signed in before, need that agent's own login (linked by agent-claim-account).
+// deno-lint-ignore no-explicit-any
+async function isSignedInAgent(req: Request, supabase: any, agentUserId: string | null): Promise<boolean> {
+  const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!jwt || !agentUserId) return false;
+  try {
+    const { data, error } = await supabase.auth.getUser(jwt);
+    return !error && !!data?.user?.id && data.user.id === agentUserId;
+  } catch { return false; }
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
@@ -49,6 +61,10 @@ serve(async (req) => {
 
       // If include=history, also return sends + redemptions for the portal
       if (url.searchParams.get("include") === "history" && data.token) {
+        const { data: own } = await supabase.from("agent_applications").select("user_id").eq("token", data.token).eq("status", "approved").single();
+        if (!(await isSignedInAgent(req, supabase, own?.user_id ?? null))) {
+          return new Response(JSON.stringify({ error: "Sign in to see your clients", code: "sign_in_required" }), { status: 401, headers: CORS });
+        }
         const [sendsRes, redemptionsRes] = await Promise.all([
           supabase.from("gift_sends")
             // notes + crm_status added for the portal's lean-CRM notes panel --
@@ -91,13 +107,18 @@ serve(async (req) => {
     // Validate the token belongs to an approved agent
     const { data: agent, error: agentErr } = await supabase
       .from("agent_applications")
-      .select("id, status, token")
+      .select("id, status, token, user_id")
       .eq("token", token)
       .eq("status", "approved")
       .single();
 
     if (agentErr || !agent) {
       return new Response(JSON.stringify({ error: "Invalid or unauthorized token" }), { status: 401, headers: CORS });
+    }
+
+    // Once the agent has signed in to the portal, the code alone can no longer change their profile.
+    if (agent.user_id && !(await isSignedInAgent(req, supabase, agent.user_id))) {
+      return new Response(JSON.stringify({ error: "Sign in to change your profile", code: "sign_in_required" }), { status: 401, headers: CORS });
     }
 
     // Write with service role — bypasses RLS safely since we've validated the token
