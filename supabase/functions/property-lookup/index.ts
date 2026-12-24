@@ -19,12 +19,13 @@
 //      body -- just status codes and counts, enough to debug a stuck job
 //      without echoing sensitive data into logs unnecessarily.
 //
-// This endpoint requires a valid user session (deployed WITHOUT
-// --no-verify-jwt) -- every call costs a real APIllow credit, and every
-// caller in the app is already an authenticated user, so there's no
-// legitimate reason to let this be reachable anonymously. supabase-js's
-// functions.invoke() attaches the caller's session JWT automatically, so
-// this needs no change on top of what the client already does.
+// This endpoint requires a signed-in person -- every call costs a real APIllow
+// credit. The gateway check alone (deployed WITHOUT --no-verify-jwt) is not
+// enough: the public site key is itself a valid JWT and passes it. So the
+// function looks up the person behind the token and refuses when there is none.
+// supabase-js's functions.invoke() attaches the caller's session JWT
+// automatically, so the app needs no change. Each person also has a daily
+// allowance (PROPERTY_LOOKUP_DAILY_LIMIT, 25 by default).
 //
 // Deploy:
 //   npx supabase secrets set APILLOW_KEY=zs_weEg...      (the REAL key -- see rotation note below)
@@ -36,9 +37,13 @@
 // this function alone does not invalidate the leaked key.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const APILLOW_KEY = Deno.env.get("APILLOW_KEY")!;
 const BASE = "https://api.apillow.co/v1";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SERVICE_KEY  = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SERVICE_ROLE_KEY") ?? "";
+const DAILY_LIMIT  = (() => { const n = Number(Deno.env.get("PROPERTY_LOOKUP_DAILY_LIMIT")); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 25; })();
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -80,6 +85,32 @@ serve(async (req) => {
     return json({ error: "Invalid request body" }, 400);
   }
   if (!address) return json({ error: "address is required" }, 400);
+  if (address.length > 300) return json({ error: "That address is too long" }, 400);
+
+  // ── Who is asking? Checked before anything that costs a credit. ─────────
+  const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  const sb = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
+  let userId = "";
+  try {
+    const { data, error } = token ? await sb.auth.getUser(token) : { data: null, error: null };
+    if (!error) userId = data?.user?.id || "";
+  } catch { /* treated as not signed in */ }
+  if (!userId) return json({ error: "Sign in to look up a property" }, 401);
+
+  // One from today's allowance, in one atomic step. If the counter itself is unavailable, a signed-in person is still served.
+  const period = "plk:" + new Date().toISOString().slice(0, 10);
+  let counted = false;
+  try {
+    const { data, error } = await sb.rpc("assistant_consume", { p_user: userId, p_period: period, p_limit: DAILY_LIMIT });
+    if (error) console.error("[property-lookup] allowance check failed:", error.code || "unknown");
+    else {
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row?.ok) return json({ error: "You've reached today's limit for address lookups. Try again tomorrow, or type the details in." }, 429);
+      counted = true;
+    }
+  } catch { console.error("[property-lookup] allowance check failed"); }
+  // A lookup that failed does not count against the person.
+  const refund = async () => { if (counted) { counted = false; try { await sb.rpc("assistant_refund", { p_user: userId, p_period: period }); } catch { /* best effort */ } } };
 
   try {
     // ── Step 1: Submit job ────────────────────────────────────────────────
@@ -95,6 +126,7 @@ serve(async (req) => {
     const submitText = await submitResp.text();
     if (!submitResp.ok) {
       console.error(`[property-lookup] Submit failed: ${submitResp.status}`);
+      await refund();
       return json({ error: `Submit failed ${submitResp.status}` }, 502);
     }
 
@@ -102,6 +134,7 @@ serve(async (req) => {
     const jobId = submitData.job_id;
     if (!jobId) {
       console.error("[property-lookup] No job_id in submit response");
+      await refund();
       return json({ error: "No job_id in response" }, 502);
     }
 
@@ -116,6 +149,7 @@ serve(async (req) => {
 
       if (!pollResp.ok) {
         console.error(`[property-lookup] Poll ${i + 1}/15 failed: ${pollResp.status}`);
+        await refund();
         return json({ error: `Poll failed ${pollResp.status}` }, 502);
       }
 
@@ -123,6 +157,7 @@ serve(async (req) => {
 
       if (pollData.status === "failed") {
         console.error(`[property-lookup] Job ${jobId} failed`);
+        await refund();
         return json({ error: "Job failed" }, 502);
       }
 
@@ -200,9 +235,11 @@ serve(async (req) => {
     }
 
     console.error(`[property-lookup] Job ${jobId} timed out after 45s`);
+    await refund();
     return json({ error: "Timed out after 45 seconds" }, 504);
   } catch (err) {
     console.error("[property-lookup] Fatal error:", err instanceof Error ? err.message : String(err));
+    await refund();
     return json({ error: "Property lookup failed" }, 500);
   }
 });
