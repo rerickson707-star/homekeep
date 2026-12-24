@@ -42961,7 +42961,7 @@ const BLOG_HIDDEN_SLUGS = new Set(["first-30-days-new-home-checklist"]);
 
 // Search-result titles for posts whose page title (and H1) should stay as written. A title that already says "Steadwell" gets no brand suffix.
 const BLOG_SEO_TITLES = {
-  "steadwell-vs-homezada": "HomeZada Alternatives: How Steadwell Compares",
+  "steadwell-vs-homezada": "HomeZada Pricing and Alternatives Compared | Steadwell",
 };
 
 // Posts rewritten in src/blog-overrides.js replace the Sanity text for that slug.
@@ -43020,7 +43020,7 @@ const BLOG_ADDITIONS = {
   "how-to-find-age-of-house": {
     title: "How Old Is My House? 6 Ways to Find the Year Built",
     description: "How old is my house? Find the year built with the county assessor, permits and deeds, then check clues inside the house. Records vary by state.",
-    modified: "2026-10-21",
+    modified: "2026-12-24",
     before: "what the age tells you to check",
     section: `<p>The house is often older than its equipment. The water heater, furnace and air conditioner were usually replaced at some point, and their serial numbers date the unit, not the house. To read those, see <a href="/blog/find-appliance-serial-number">how to find an appliance serial number and read its date code</a> and the <a href="/blog/how-old-is-my-water-heater">water heater age guide</a>. The roof may also have been replaced since the house was built, so see <a href="/blog/roof-lifespan-when-to-replace">roof lifespan by material</a> for how long each type lasts.</p>`,
     faq: [
@@ -43815,17 +43815,30 @@ const BLOG_FREE_TOOL = {
     slugs: ["diy-vs-hire-pro-home-repair","prepare-home-for-sale-maintenance-checklist"],
   },
 };
-function FreeToolCallout({ slug }) {
+// Posts that show the free tool right after the quick answer instead of at the end, with wording that fits what the reader just looked up.
+const BLOG_FREE_TOOL_TOP = {
+  "how-to-find-age-of-house": {
+    title: "Know the age? See what may need replacing next",
+    text: "Set the ages of your roof, heating and cooling, water heater and appliances to see what may come due in the next 5 years and about what it costs. Free, no account needed.",
+  },
+};
+// Splits a post body after its opening quick-answer box. Returns null when the post has no such box, so the tool stays at the end.
+function splitAfterQuickAnswer(html) {
+  const end = "</blockquote>";
+  const at = /^\s*<blockquote/.test(html || "") ? html.indexOf(end) : -1;
+  return at < 0 ? null : [html.slice(0, at + end.length), html.slice(at + end.length)];
+}
+function FreeToolCallout({ slug, top = false }) {
   const key = Object.keys(BLOG_FREE_TOOL).find(k => BLOG_FREE_TOOL[k].slugs.includes(slug));
   if (!key) return null;
-  const t = BLOG_FREE_TOOL[key];
+  const t = { ...BLOG_FREE_TOOL[key], ...(top ? BLOG_FREE_TOOL_TOP[slug] : {}) };
   return (
-    <aside aria-label="Free tool" style={{marginTop:"2.5rem",padding:"1.3rem 1.4rem",background:"#fff",border:"1px solid #E6DECF",borderRadius:16,display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:"1rem 1.5rem"}}>
+    <aside aria-label="Free tool" style={{margin:top?"0 0 2.6rem":"2.5rem 0 0",padding:"1.3rem 1.4rem",background:"#fff",border:"1px solid #E6DECF",borderRadius:16,display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:"1rem 1.5rem"}}>
       <div style={{flex:"1 1 280px",minWidth:0}}>
         <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.15rem",fontWeight:500,color:"#1F3D32",lineHeight:1.3,marginBottom:".35rem"}}>{t.title}</div>
         <div style={{fontSize:".92rem",color:"#5E574F",lineHeight:1.6}}>{t.text}</div>
       </div>
-      <a href={t.href} onClick={() => trackEvent("free_tool_click", { tool: key, location: "blog", slug })}
+      <a href={t.href} onClick={() => trackEvent("free_tool_click", { tool: key, location: top ? "blog_top" : "blog", slug })}
         style={{flexShrink:0,display:"inline-block",background:"#234A3D",color:"#F4EDDF",textDecoration:"none",padding:".7rem 1.4rem",borderRadius:10,fontWeight:700,fontSize:".92rem"}}>{t.cta} <span aria-hidden="true">→</span></a>
     </aside>
   );
@@ -43895,6 +43908,7 @@ function BlogPostView({ post, posts, url, slug }) {
   const features = featuresForPost(post, 2);
   const linked = post.noAutoLink ? (post.content || "") : autoLinkHtml(post.content || "", posts, post.slug);
   const { html: body, toc } = blogEnhanceHtml(linked);
+  const parts = BLOG_FREE_TOOL_TOP[post.slug] ? splitAfterQuickAnswer(body) : null;
   return (
     <div style={{fontFamily:"'Hanken Grotesk',sans-serif",background:"#F4EDDF",minHeight:"100vh",color:"#2A2723",textAlign:"left"}}>
       <LPBaseStyle/>
@@ -43924,8 +43938,18 @@ function BlogPostView({ post, posts, url, slug }) {
                 <ol>{toc.map(i => <li key={i.id}><a href={"#" + i.id}>{i.text}</a></li>)}</ol>
               </details>
             )}
-            <div className="bp-body" dangerouslySetInnerHTML={{__html: body}}/>
-            <FreeToolCallout slug={post.slug}/>
+            {parts ? (
+              <>
+                <div className="bp-body" dangerouslySetInnerHTML={{__html: parts[0]}}/>
+                <FreeToolCallout slug={post.slug} top/>
+                <div className="bp-body" dangerouslySetInnerHTML={{__html: parts[1]}}/>
+              </>
+            ) : (
+              <>
+                <div className="bp-body" dangerouslySetInnerHTML={{__html: body}}/>
+                <FreeToolCallout slug={post.slug}/>
+              </>
+            )}
             {/* CTA */}
             <div style={{marginTop:"3rem",padding:"1.6rem",background:"#234A3D",borderRadius:16,textAlign:"center"}}>
               <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.3rem",color:"#F4EDDF",marginBottom:".5rem"}}>Track this in Steadwell</div>
