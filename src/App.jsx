@@ -1,4 +1,4 @@
-// Steadwell v525 — 2026-12-23
+// Steadwell v529 — 2026-12-24
 import { useState, useEffect, useRef, useMemo, useCallback, Component, createContext, useContext, Fragment } from "react";
 import { supabase } from "./supabase";
 import { lookupProperty } from "./services/property";
@@ -4505,9 +4505,26 @@ function SImg({ src, alt = "", style, className, onClick, ...rest }) {
   );
 }
 // Open a stored file (PDF / image) in a new tab via a fresh signed URL
+// Word files: browsers cannot show a private one, so they are downloaded, and the AI read does not take them.
+function isWordFile(name, type) {
+  return /\.docx?($|\?)/i.test(String(name || "")) || /msword|wordprocessingml/i.test(String(type || ""));
+}
+function wordType(file) {
+  return file.type || (/\.docx$/i.test(file.name) ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/msword");
+}
+async function downloadStoredFile(url) {
+  const signed = await getSignedFileUrl(url);
+  if (!signed) { window.dispatchEvent(new CustomEvent("sw:toast", { detail: { msg: "Couldn't open that file — please try again.", type: "error" } })); return; }
+  const name = String(storagePathFromUrl(url)).split("/").pop().replace(/^\d{10,}-/, "");
+  const a = document.createElement("a");
+  a.href = signed + (signed.includes("?") ? "&" : "?") + "download=" + encodeURIComponent(name);
+  a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+}
 async function openStoredFile(url) {
   if (!url) return;
   if (!storagePathFromUrl(url)) { window.open(url, "_blank", "noopener,noreferrer"); return; }
+  if (isWordFile(storagePathFromUrl(url))) { await downloadStoredFile(url); return; }
   const ready = peekSignedUrl(url);
   if (ready) { window.open(ready, "_blank", "noopener,noreferrer"); return; }
   // Open the tab synchronously (popup blockers), then point it at the signed URL
@@ -5803,7 +5820,7 @@ function LandingPage({ onSignIn, onSignUp }) {
             <div className="stat-cell"><div className="stat-n">$12,000<span className="suf">+</span></div><div className="stat-l">Avg. yearly spend on home projects<span className="stat-src">Angi State of Home Spending, 2025</span></div></div>
             <div className="stat-cell"><div className="stat-n">$0</div><div className="stat-l">Free to get started</div></div>
             <div className="stat-cell"><div className="stat-n"><span className="cnt" data-to="10">10</span><span className="suf"> min</span></div><div className="stat-l">To set up your home</div></div>
-            <div className="stat-cell"><div className="stat-n">1<span className="suf"> scan</span></div><div className="stat-l">To log any appliance</div></div>
+            <div className="stat-cell"><div className="stat-n">1<span className="suf"> scan</span></div><div className="stat-l">To log an appliance with Plus</div></div>
           </div>
         </div>
       </section>
@@ -5937,8 +5954,8 @@ function LandingPage({ onSignIn, onSignUp }) {
             {[
               { n: "1", t: "Create your free account", d: "Email and you're in — under 60 seconds, no card required." },
               { n: "2", t: "Enter your address", d: "We pull your home's year built, sale history, tax records, and estimated value from public records automatically." },
-              { n: "3", t: "Scan your appliances", d: "Point your camera at any nameplate — AI reads brand, model, serial number, and warranty automatically." },
-              { n: "4", t: "Stay ahead, always", d: "Maintenance reminders, warranty alerts, utility bill tracking, and condition assessments keep you in control year after year." },
+              { n: "3", t: "Add your systems and appliances", d: "Answer a few questions and your systems and their upkeep are set up for you. With Plus, scan a nameplate and AI fills in the brand, model and serial number." },
+              { n: "4", t: "Stay ahead, always", d: "Maintenance reminders, warranty and recall alerts, and bill tracking keep you in control year after year. Plus adds condition assessments from photos." },
             ].map((s, i) => (
               <div key={i} className="step rv" style={{ transitionDelay: (i * 0.08) + "s" }}>
                 <div className="num">{s.n}</div>
@@ -5977,7 +5994,7 @@ function LandingPage({ onSignIn, onSignUp }) {
               <ul className="plist">
                 {["Everything in Free","AI nameplate, receipt, bill & policy scan","Condition assessments from photos · 5/mo","Ask Steadwell AI assistant · 30/mo","Smart Fill from model number","Property tax bill reading & comparison","Import a home inspection report","Home health score breakdown & cost forecast","Project ROI calculator","Home history report (PDF)","10 GB document and photo storage"].map(f => <li key={f}><span className="ck">✓</span> {f}</li>)}
               </ul>
-              <button className="btn btn-terra pbtn" onClick={onSignUp}>Start Plus — $7.99/mo</button>
+              <button className="btn btn-terra pbtn" onClick={() => onSignUp("plus")}>Start Plus — $7.99/mo</button>
             </div>
             <div className="pcard prem rv" style={{transitionDelay:".12s"}}>
               <div className="plan">Pro</div>
@@ -5987,7 +6004,7 @@ function LandingPage({ onSignIn, onSignUp }) {
               <ul className="plist">
                 {["Everything in Plus","25 condition assessments · 150 Ask Steadwell questions / mo","Up to 3 properties","50 GB document and photo storage","Shared access — invite others and assign tasks","Priority support"].map(f => <li key={f}><span className="ck">✓</span> {f}</li>)}
               </ul>
-              <button className="btn btn-terra pbtn" onClick={onSignUp}>Start Pro — $14.99/mo</button>
+              <button className="btn btn-terra pbtn" onClick={() => onSignUp("pro")}>Start Pro — $14.99/mo</button>
             </div>
           </div>
           <p style={{textAlign:"center",marginTop:"1.5rem"}}><a href="/pricing" style={{color:"var(--terracotta)",textDecoration:"none",fontWeight:600,fontSize:".92rem"}}>Compare every plan in detail →</a></p>
@@ -6218,9 +6235,45 @@ function InviteNameScreen({ onSaved }) {
   );
 }
 
+// "Start Plus" and "Start Pro" remember the choice through sign-up (7 days, this browser only), so the plan step can offer it.
+const PLAN_PICK_KEY = "sw_plan_pick";
+function rememberPlanPick(plan) {
+  if (plan !== "plus" && plan !== "pro") return;
+  try { localStorage.setItem(PLAN_PICK_KEY, JSON.stringify({ plan, t: Date.now() })); } catch { /* storage unavailable */ }
+}
+function readPlanPick() {
+  try {
+    const v = JSON.parse(localStorage.getItem(PLAN_PICK_KEY) || "null");
+    return v && (v.plan === "plus" || v.plan === "pro") && Date.now() - v.t < 7 * 86400000 ? v.plan : null;
+  } catch { return null; }
+}
+function clearPlanPick() { try { localStorage.removeItem(PLAN_PICK_KEY); } catch { /* storage unavailable */ } }
+try { rememberPlanPick(new URLSearchParams(window.location.search).get("plan")); } catch { /* no window while pre-rendering */ }
+const signupHref = (plan) => "/?action=signup" + (/^(plus|pro)$/i.test(plan || "") ? "&plan=" + String(plan).toLowerCase() : "");
+
+// Shown once on the dashboard to a new account that was not asked to pick a plan during sign-up.
+const PLAN_CARD_KEY = (uid) => "sw_plan_card_" + uid;
+function PlanWelcomeCard({ userId, plan, isOwner, started, onSeePlans }) {
+  const [hidden, setHidden] = useState(false);
+  let due = false;
+  try { due = localStorage.getItem(PLAN_CARD_KEY(userId)) === "1"; } catch { /* storage unavailable */ }
+  if (hidden || !due || !isOwner || !started || plan !== "free") return null;   // only once something is being tracked
+  const done = () => { try { localStorage.removeItem(PLAN_CARD_KEY(userId)); } catch { /* storage unavailable */ } setHidden(true); };
+  return (
+    <div style={{margin:"0 0 1rem",background:"var(--white)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:"1rem"}}>
+      <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",marginBottom:".35rem"}}>You're on the Free plan</div>
+      <div style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,marginBottom:".8rem"}}>Tasks, assets, spending, bills, and warranty and recall alerts are yours for as long as you like. Plus adds AI scanning, condition assessments, Ask Steadwell and a 5-year cost forecast for $7.99 a month.</div>
+      <div style={{display:"flex",gap:".6rem",flexWrap:"wrap"}}>
+        <button type="button" onClick={()=>{ trackEvent("plan_card_click", {}); done(); onSeePlans(); }} style={{background:"#234A3D",color:"#fff",border:"none",borderRadius:10,padding:".7rem 1.1rem",fontWeight:700,fontSize:".86rem",cursor:"pointer",fontFamily:"inherit"}}>See what Plus adds</button>
+        <button type="button" onClick={done} style={{background:"none",border:"none",color:"#7A7370",fontSize:".84rem",cursor:"pointer",padding:".7rem .4rem",fontFamily:"inherit"}}>Stay on Free</button>
+      </div>
+    </div>
+  );
+}
+
 function OnboardingWizard({ session, onComplete, onCheckout }) {
-  const TOTAL = 5;
-  const [chosenPlan, setChosenPlan] = useState(null); // forced plan choice — nothing pre-selected
+  const [wantedPlan] = useState(readPlanPick);   // set only when the person clicked Start Plus or Start Pro
+  const [chosenPlan, setChosenPlan] = useState(wantedPlan);
   const [billingAnnual, setBillingAnnual] = useState(false);
   const [planSaving, setPlanSaving] = useState(false);
   const ONB_STEP_KEY = `sw_onb_step_${session?.user?.id || "anon"}`;
@@ -6244,12 +6297,15 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
   // ── Gift agent detection ───────────────────────────────────────────────────
   const [giftAgent, setGiftAgent]       = useState(null);  // agent row if gift link
   const [giftChecked, setGiftChecked]   = useState(false);
+  // The plan step is only for a gift, or for someone who came to buy. Everyone else starts on Free and sees the plans later.
+  const showPlanStep = !!giftAgent || !!wantedPlan;
+  const TOTAL = showPlanStep ? 5 : 4;
 
   // Once a gift agent resolves, default Step 5 to the gifted plan rather than
   // leaving it on the generic picker -- but only if the user hasn't already
   // picked something themselves in the meantime.
   useEffect(() => {
-    if (giftAgent && chosenPlan === null) setChosenPlan("gift_plus");
+    if (giftAgent && (chosenPlan === null || chosenPlan === "plus")) setChosenPlan("gift_plus");   // a gift already is Plus
   }, [giftAgent]);
 
   // Answers already given are persisted the same way `step` is above, so that
@@ -6301,7 +6357,7 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
       key: "free", label: "Free", price: "$0", period: "forever",
       color: "#9FB3A8", bg: "rgba(255,255,255,.05)",
       pitch: "Track the basics — no cost, ever.",
-      features: ["Core maintenance tracking", "Basic task reminders", "1 property"],
+      features: ["Unlimited tasks, assets and expenses", "Warranty and recall alerts", "Utility and bill tracking", "Email capture and calendar sync", "1 property"],
     },
     {
       key: "plus", label: "Plus", price: "$7.99", priceAnnual: "$63.99", period: "/mo", periodAnnual: "/yr",
@@ -6515,7 +6571,8 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
         document.cookie = "sw_agent=;max-age=0;path=/";
       }
 
-      await onComplete({ launchSetup: !skipSetup && !renter });
+      clearPlanPick();
+      await onComplete({ launchSetup: !skipSetup && !renter, offerPlans: !showPlanStep });
 
       fetch("https://hjkyameroqufaojuerns.supabase.co/functions/v1/welcome-email", {
         method:"POST",
@@ -6579,15 +6636,20 @@ function OnboardingWizard({ session, onComplete, onCheckout }) {
             </button>
           ))}
         </div>
-        <button className="onb-btn" onClick={() => setStep(5)}>
-          Continue →
+        <button className="onb-btn" disabled={planSaving} onClick={async () => {
+          if (showPlanStep) { setStep(5); return; }
+          if (planSaving) return;
+          setPlanSaving(true);
+          try { await handleFinish(false); } finally { setPlanSaving(false); }
+        }}>
+          {planSaving ? <><span className="spinner" style={{width:14,height:14,borderWidth:2}}/> Setting up…</> : showPlanStep ? "Continue →" : occupancy === "renter" ? "Open Steadwell →" : "Set up my home →"}
         </button>
         <button className="onb-back" onClick={() => setStep(3)}>← Back</button>
       </div>
     </div>
   );
 
-  // ── Step 5: Forced plan choice — everyone sees this once, nothing pre-selected ──
+  // ── Step 5: Plan choice — only for a gift, or after Start Plus / Start Pro (see showPlanStep) ──
   // Placed here (right after "how did you hear") rather than at the end of the
   // asset-setup wizard, so it can't be missed by clicking "Finish later" further
   // down the funnel. Free continues straight into asset setup; Plus/Pro create the
@@ -9218,7 +9280,11 @@ function getAssetHealthCore(asset, serviceLogs = [], tasks = [], opts = {}) {
   }
 
   const taskDueSoon = assetTasks.some(t => { const d = t.due_date ? daysTo(t.due_date) : null; return d !== null && d >= 0 && d <= 30; });
-  if (taskDueSoon) return { ...HEALTH_STATES.due, reason:"Task due soon", lifePct, ageYears, lifespan };
+  if (taskDueSoon) {
+    // Planned work a week or more away is "Due soon"; "Service due" is for the next 7 days. Counts and scoring are the same.
+    const within7 = assetTasks.some(t => { const d = t.due_date ? daysTo(t.due_date) : null; return d !== null && d >= 0 && d <= 7; });
+    return { ...HEALTH_STATES.due, ...(within7 ? {} : { label:"Due soon" }), reason:"Task due soon", lifePct, ageYears, lifespan };
+  }
 
   if (lifePct !== null && lifePct >= 75) {
     if (!installDate && !asmt) return { ...HEALTH_STATES.estimated, reason:"Age estimated from home's build year — add install date for an accurate reading", lifePct, ageYears, lifespan };
@@ -9825,10 +9891,7 @@ function BarcodeScanButton({ onResult }) {
       // using a "barcode" scan type — Claude reads the barcode server-side
       const resp = await fetch(AI_SCAN_URL, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${ANON_KEY}`,
-        },
+        headers: await scanHeaders(),
         body: JSON.stringify({ fileBase64: base64, mimeType, scanType: "barcode" }),
       });
       const json = await resp.json();
@@ -11570,6 +11633,11 @@ function ProUpgradeModal({ onClose }) {
 
 // ─── AI SCAN BUTTON ───────────────────────────────────────────────────────────
 const AI_SCAN_URL = "https://hjkyameroqufaojuerns.supabase.co/functions/v1/ai-document-scan";
+async function scanHeaders() {
+  let token = "";
+  try { token = (await supabase.auth.getSession()).data?.session?.access_token || ""; } catch { /* sent without a login; the function says to sign in */ }
+  return { "Content-Type": "application/json", "Authorization": "Bearer " + (token || ANON_KEY) };
+}
 
 // Lightweight PDF page counter — reads raw bytes for the /Pages /Count marker,
 // which is the authoritative page count Adobe and most PDF writers embed in the
@@ -11814,10 +11882,7 @@ function AIScanButton({ onScanComplete, label="Scan with AI", description, scanT
 
       const resp = await fetch(AI_SCAN_URL, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhqa3lhbWVyb3F1ZmFvanVlcm5zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAwMDkzNTMsImV4cCI6MjA5NTU4NTM1M30.KhBFWGFqiVLtLBF7Y9nK2BjHqaGKR32E7ZOXUL_Rkmk",
-        },
+        headers: await scanHeaders(),
         body: JSON.stringify({ fileBase64: base64, mimeType, scanType }),
       });
 
@@ -14022,7 +14087,7 @@ function SearchBar({ tasks, warranties, expenses, serviceLogs=[], contractors=[]
     fetchHomeDocs(userId, "id,name,description,category,property_id")
       .then(({ data }) => { if (!off && data) setDocs(data); });
     if (propertyId) {
-      supabase.from("projects").select("id,name,description,category,status,budget,property_id").eq("property_id", propertyId)
+      supabase.from("projects").select("id,name,description,status,budget,property_id").eq("property_id", propertyId)
         .then(({ data }) => { if (!off && data) setProjList(data); });
     }
     return () => { off = true; };
@@ -15565,7 +15630,7 @@ function Dashboard({ onQuickAdd = () => {}, tasks, setTasks, warranties, expense
   // HealthScoreWidget shows, so this never disagrees with it. This hero stays
   // focused on "what needs doing today" (urgency, below); this is only a
   // pointer to the single canonical score and its factor breakdown.
-  const { score: homeHealthScore, grade: homeHealthGrade, color: homeHealthColor, factors: homeHealthFactors } = computeHealthScore(tasks, warranties, profile, serviceLogs, recalls);
+  const { score: homeHealthScore, grade: homeHealthGrade, color: homeHealthColor, factors: homeHealthFactors, pending: homeHealthPending } = computeHealthScore(tasks, warranties, profile, serviceLogs, recalls);
   const listed   = countableTasks(tasks);   // a fixed schedule counts once, like the Tasks list
   const overdue  = listed.filter(t => isTaskOverdue(t)).length;
   const upcoming = listed.filter(t => { const d=daysTo(t.due_date); return d!==null&&d>=0&&d<=30&&t.status!=="Completed"&&!isTaskOverdue(t); }).sort((a,b)=>daysTo(a.due_date)-daysTo(b.due_date));
@@ -15843,7 +15908,7 @@ function Dashboard({ onQuickAdd = () => {}, tasks, setTasks, warranties, expense
       {!isNewUser && (() => {
         const scoreOn = !!planData.healthScore;
         const overdueN = overdue;
-        const scoreRing = homeHealthScore >= 90 ? "#7DCBA1" : homeHealthScore >= 75 ? "#A9D8B5" : homeHealthScore >= 60 ? "#F0CE7A" : "#F0A57F";
+        const scoreRing = homeHealthPending ? "rgba(244,237,223,.6)" : homeHealthScore >= 90 ? "#7DCBA1" : homeHealthScore >= 75 ? "#A9D8B5" : homeHealthScore >= 60 ? "#F0CE7A" : "#F0A57F";
         const R = 40, C = 2 * Math.PI * R;
         const stats = [
           { label:"Overdue tasks",       value:overdueN,          hot:overdueN>0,          go:"tasks" },
@@ -15874,14 +15939,14 @@ function Dashboard({ onQuickAdd = () => {}, tasks, setTasks, warranties, expense
                   <div style={{position:"relative",width:104,height:104,margin:"0 auto"}}>
                     <svg width="104" height="104" viewBox="0 0 104 104" style={{transform:"rotate(-90deg)"}}>
                       <circle cx="52" cy="52" r={R} fill="none" stroke="rgba(255,255,255,.12)" strokeWidth="8"/>
-                      <circle cx="52" cy="52" r={R} fill="none" stroke={scoreRing} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${(homeHealthScore/100)*C} ${C}`}/>
+                      <circle cx="52" cy="52" r={R} fill="none" stroke={homeHealthPending ? "none" : scoreRing} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${homeHealthPending ? 0 : (homeHealthScore/100)*C} ${C}`}/>
                     </svg>
                     <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
-                      <span style={{fontFamily:"'Fraunces',serif",fontSize:"2rem",fontWeight:600,color:"#F4EDDF",lineHeight:1,letterSpacing:"-.5px"}}>{homeHealthScore}</span>
+                      <span style={{fontFamily:"'Fraunces',serif",fontSize:"2rem",fontWeight:600,color:"#F4EDDF",lineHeight:1,letterSpacing:"-.5px"}}>{homeHealthPending ? "–" : homeHealthScore}</span>
                     </div>
                   </div>
-                  <div style={{fontSize:".74rem",fontWeight:700,color:scoreRing,marginTop:".5rem",letterSpacing:".04em",textTransform:"uppercase"}}>Home Health · {homeHealthGrade}</div>
-                  <div style={{fontSize:".68rem",color:"rgba(244,237,223,.55)",marginTop:2}}>out of 100</div>
+                  <div style={{fontSize:".74rem",fontWeight:700,color:scoreRing,marginTop:".5rem",letterSpacing:".04em",textTransform:"uppercase"}}>{homeHealthPending ? "Home Health" : `Home Health · ${homeHealthGrade}`}</div>
+                  <div style={{fontSize:".68rem",color:"rgba(244,237,223,.55)",marginTop:2}}>{homeHealthPending ? "Not scored yet" : "out of 100"}</div>
                 </>
             </div>
           </div>
@@ -16246,10 +16311,10 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
   const spendMarker = (id) => "Task #" + id + " (completed)";
   const spendMarkerAgain = (id) => "Task #" + id + " (completed again)";
   const spendCounts = (t) => Number(t?.cost) > 0 && !t.asset_id && !(t.notes?.startsWith("[Service]") || t.notes?.startsWith("[Auto-created from service"));
-  const spendRow = (t) => ({ description: t.title, amount: Number(t.cost), date: localISO(), category: t.category || "Maintenance", vendor: t.vendor || null, notes: spendMarker(t.id) });
+  const spendRow = (t, on) => ({ description: t.title, amount: Number(t.cost), date: on || localISO(), category: t.category || "Maintenance", vendor: t.vendor || null, notes: spendMarker(t.id) });
   // Adds or updates the expense for a completed task. Returns { r: "added" | "updated" | "", id }.
   // `ask`: on a new completion, a charge already in spending for this task is a question (keep one, or add another), not a refusal.
-  const logTaskSpend = async (t, { ask = false } = {}) => {
+  const logTaskSpend = async (t, { ask = false, on } = {}) => {
     if (!spendCounts(t)) return { r: "" };
     try {
       const { data: found } = await supabase.from("expenses").select("id,date,amount").eq("property_id", propertyId).in("notes", [spendMarker(t.id), spendMarkerAgain(t.id)]);
@@ -16262,7 +16327,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
           keep: "Keep one charge", add: "Add it again",
         });
         if (v === "add") {
-          const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t), notes: spendMarkerAgain(t.id), user_id: userId, property_id: propertyId }]).select();
+          const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t, on), notes: spendMarkerAgain(t.id), user_id: userId, property_id: propertyId }]).select();
           if (error || !data?.[0]) return { r: "" };
           setExpenses(prev => [...prev, data[0]]);
           return { r: "added", id: data[0].id };
@@ -16274,7 +16339,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
         setExpenses(prev => prev.map(e => e.id === found[0].id ? { ...e, description, amount, category, vendor } : e));
         return { r: "updated" };
       }
-      const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t), user_id: userId, property_id: propertyId }]).select();
+      const { data, error } = await supabase.from("expenses").insert([{ ...spendRow(t, on), user_id: userId, property_id: propertyId }]).select();
       if (error || !data?.[0]) return { r: "" };
       setExpenses(prev => [...prev, data[0]]);
       return { r: "added", id: data[0].id };
@@ -16296,8 +16361,9 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
   // Everything that follows a task being completed: the next repeat and the auto service log.
   // Used by the circle and menu, and by the edit form, so completing a task either way does the same things.
   // Returns what Undo needs.
-  const runCompletion = async (t) => {
+  const runCompletion = async (t, { on } = {}) => {
     const s = "Completed";
+    const day = on || localISO();   // the day the work was done: today, or the date of a task added after the fact
     {
       let nextId = null, logId = null, prevServiced = null, logFailed = false, toastMsg = "Marked as Completed ✓";
 
@@ -16344,7 +16410,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
         let already = null;
         const byLink = await supabase.from("asset_service_log").select("id,service_date,cost").eq("property_id",propertyId).eq("task_id",t.id);
         if (!byLink.error) already = byLink.data || [];
-        else ({ data: already } = await supabase.from("asset_service_log").select("id,service_date,cost").eq("property_id",propertyId).eq("asset_id",t.asset_id).eq("service_date",localISO()).eq("description",t.title).like("notes","Auto-logged from task completion%"));
+        else ({ data: already } = await supabase.from("asset_service_log").select("id,service_date,cost").eq("property_id",propertyId).eq("asset_id",t.asset_id).eq("service_date",day).eq("description",t.title).like("notes","Auto-logged from task completion%"));
         // An entry for this task is already in the service history: ask whether this was a new visit, instead of refusing.
         let addAnyway = false;
         if (already && already.length) {
@@ -16362,7 +16428,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
             user_id:      userId,
             property_id:  propertyId,
             asset_id:     t.asset_id,
-            service_date: localISO(),
+            service_date: day,
             description:  t.title,
             cost:         t.cost ? Number(t.cost) : null,
             notes:        `Auto-logged from task completion${t.vendor ? ` · ${t.vendor}` : ""}`,
@@ -16372,9 +16438,11 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
           logId = newLog?.[0]?.id || null;
           if (logErr || !logId) { toastMsg += " — but the service history entry could not be saved"; logFailed = true; }
         }
-        const { error: lsErr } = await supabase.from("warranties").update({last_serviced: localISO()}).eq("id",t.asset_id).eq("property_id",propertyId);
+        // An older job added after the fact never moves the last-serviced date backwards.
+        const servicedOn = prevServiced && String(prevServiced).slice(0, 10) > day ? String(prevServiced).slice(0, 10) : day;
+        const { error: lsErr } = await supabase.from("warranties").update({last_serviced: servicedOn}).eq("id",t.asset_id).eq("property_id",propertyId);
         if (lsErr) toastMsg += " — but the item's last-serviced date could not be updated";
-        else setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: localISO() } : w));
+        else setAssets(prev => (prev||[]).map(w => w.id === t.asset_id ? { ...w, last_serviced: servicedOn } : w));
         const {data: sl} = await supabase.from("asset_service_log").select("*").eq("property_id",propertyId).order("service_date",{ascending:false});
         if(sl) setServiceLogs(sl);
       }
@@ -16382,7 +16450,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
       // The cost counts toward the home's spending.
       let spendAdded = false, spendId = null;
       if (spendCounts(t)) {
-        const res = await logTaskSpend(t, { ask: true });
+        const res = await logTaskSpend(t, { ask: true, on: day });
         if (res.r) { spendAdded = true; spendId = res.r === "added" ? res.id : null; toastMsg += res.r === "added" ? ` · ${fmt$(t.cost)} added to your spending` : ` · ${fmt$(t.cost)} already in your spending`; }
       } else if (t.asset_id && Number(t.cost) > 0 && !isServiceTask && !logFailed && logId) {
         toastMsg += ` · ${fmt$(t.cost)} added to your spending`;
@@ -16390,6 +16458,12 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
 
       return { nextId, logId, prevServiced, toastMsg, spendAdded: !!spendId, spendId };
     }
+  };
+  // A task saved as already Completed: the same follow-ups as completing it. Its own date is used when that is in the past.
+  const completeNew = async (t) => {
+    const due = String(t.due_date || "").slice(0, 10);
+    const eff = await runCompletion(t, { on: due && due < localISO() ? due : localISO() });
+    return eff.toastMsg.replace("Marked as Completed ✓", "Task added as completed ✓");
   };
   // The toast after a completion, with Undo: puts the status back and removes anything completion created
   // (the next recurring copy, the auto service log).
@@ -16480,7 +16554,7 @@ function useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLog
     const logOut = merged.asset_id ? await removeTaskLog(merged) : false;
     return logNote(logOut) + (spendOk ? "" : " — but its cost could not be removed from your spending. Delete it in Money.");
   };
-  return { runCompletion, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote };
+  return { runCompletion, completeNew, completionToast, spendCounts, logTaskSpend, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote };
 }
 
 function Tasks({ openNewSignal=0, tasks, setTasks, toast, userId, propertyId, profile, warranties: assets=[], serviceLogs, setServiceLogs, setExpenses = () => {}, setAssets = () => {}, planData, onUpgrade, contractors=[], people=[], pendingSelectedTask=null, onClearPendingSelectedTask, onOpenAsset, pendingListTask=null, onClearPendingListTask, onListTaskSaved, onListTaskClosed }) {
@@ -16712,7 +16786,8 @@ function Tasks({ openNewSignal=0, tasks, setTasks, toast, userId, propertyId, pr
         const m = noteMsg(used, "Task added");
         const extra = await startSeries(first, used);
         const bad = m.includes(", but") || /could not|not been run/.test(extra);
-        toast(used === 0 && !extra ? "Task added ✓" : m + extra, bad ? "error" : undefined);
+        if (first.status === "Completed") toast((await completeNew(first)) + (used === 0 ? "" : m.replace(/^Task added/, "")) + extra, bad ? "error" : undefined);
+        else toast(used === 0 && !extra ? "Task added ✓" : m + extra, bad ? "error" : undefined);
         if (fromList) await onListTaskSaved?.(fromList, first.id);
         await saveFilesFor(first.id, editData, []);
       }
@@ -16747,7 +16822,7 @@ function Tasks({ openNewSignal=0, tasks, setTasks, toast, userId, propertyId, pr
     setConfirm(null);
   };
 
-  const { runCompletion, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
+  const { runCompletion, completeNew, completionToast, spendCounts, removeTaskSpend, removeTaskLog, syncSpendOnEdit, completionPrompt, logNote } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
 
   const toggleStatus = async (t, s) => {
     const {error} = await supabase.from("tasks").update({status:s}).eq("id",t.id).eq("property_id",propertyId);
@@ -18140,8 +18215,8 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
   const [warrantyData, setWarrantyData] = useState({});
   const [warrantyEditId, setWarrantyEditId] = useState(null);
 
-  const openNewWarranty = () => {
-    setWarrantyData({purchase_date: localISO()});
+  const openNewWarranty = (prefill) => {
+    setWarrantyData(prefill && prefill.expiry_date ? { item: prefill.item || "", purchase_date: prefill.purchase_date, expiry_date: prefill.expiry_date } : {purchase_date: localISO()});
     setWarrantyEditId(null);
     setWarrantyModal(true);
   };
@@ -18363,7 +18438,7 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
   // Deep-link: open warranty module from toolbox
   useEffect(() => {
     if (pendingWarrantyTracker) {
-      openNewWarranty();
+      openNewWarranty(typeof pendingWarrantyTracker === "object" ? pendingWarrantyTracker : undefined);
       onClearPendingWarranty?.();
     }
   }, [pendingWarrantyTracker]);
@@ -18666,7 +18741,8 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
           extra = r.ok ? `. ${r.rows.length + 1} dates added to your calendar` : ". The later dates could not be added yet. They will be added the next time you open the app";
         }
       }
-      toast("Task scheduled ✓ — find it on the Tasks tab" + lost + extra, (lost || /could not|not been run/.test(extra)) ? "error" : undefined);
+      const added = res.data[0].status === "Completed" ? await completeNew(res.data[0]) : "Task scheduled ✓ — find it on the Tasks tab";
+      toast(added + lost + extra, (lost || /could not|not been run/.test(extra)) ? "error" : undefined);
       const filesData = newTaskData, newId = res.data[0].id;
       setNewTaskData(null);
       const r = await saveTaskFiles(newId, propertyId, filesData, []);
@@ -18676,7 +18752,7 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
   };
 
   // Completing a task from here does what the Tasks tab does: the service history entry, the next repeat, the spending entry.
-  const { runCompletion, completionToast, syncSpendOnEdit, completionPrompt } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
+  const { runCompletion, completeNew, completionToast, syncSpendOnEdit, completionPrompt } = useTaskCompletion({ userId, propertyId, assets, setTasks, setServiceLogs, setExpenses, setAssets, toast });
   const saveTaskEdit = async () => {
     if (!editingTask) return;
     if (!taskEditData.title?.trim()) { toast("Please enter a task title","error"); return; }
@@ -18756,6 +18832,7 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
   // their own neutral bucket below instead.
   const estimatedCount = healthCounts.estimated || 0;
   const attentionCount = dueCount + badCount;
+  const dueLaterCount = systemAssets.filter(a => health(a).label === "Due soon").length;   // part of dueCount
 
   // If an asset is selected, show detail view
   if (selectedAsset) {
@@ -19561,7 +19638,9 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
           <div className="as-sum-row">
             <div className="as-sum-line">
               {attentionCount===0 && estimatedCount===0
-                ? <>All <b>{systemAssets.length}</b> systems are in good shape.</>
+                ? <>{systemAssets.length===1 ? "Your system is" : <>All <b>{systemAssets.length}</b> systems are</>} in good shape.</>
+                : okCount+headsCount===0 && badCount===0 && estimatedCount>0
+                ? <>Tracking <b>{systemAssets.length}</b> system{systemAssets.length===1?"":"s"}. Add install dates to see how each one is doing.</>
                 : <><b>{okCount+headsCount} of {systemAssets.length}</b> systems are in good shape.</>}
             </div>
             {onNavigate && (
@@ -19580,7 +19659,8 @@ function Assets({ openNewSignal=0, warranties: assets, setWarranties: setAssets,
           <div className="as-leg">
             {okCount>0        && <span><i style={{background:"#3E7D5A"}}/>{okCount} healthy</span>}
             {headsCount>0     && <span><i style={{background:"#D9A93E"}}/>{headsCount} heads up</span>}
-            {dueCount>0       && <span><i style={{background:"#C16140"}}/>{dueCount} service due</span>}
+            {dueCount-dueLaterCount>0 && <span><i style={{background:"#C16140"}}/>{dueCount-dueLaterCount} service due</span>}
+            {dueLaterCount>0  && <span><i style={{background:"#C16140"}}/>{dueLaterCount} due soon</span>}
             {badCount>0       && <span><i style={{background:"#B0432B"}}/>{badCount} needs attention</span>}
             {estimatedCount>0 && <span><i style={{background:"#CFC6B8"}}/>{estimatedCount} age unknown</span>}
           </div>
@@ -25786,7 +25866,8 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
     catch (err) { setUploadError(err.message); return; }
     if (file.size > maxMB * 1024 * 1024) { setUploadError(`File must be under ${maxMB}MB on your plan.`); return; }
     setUploadError(""); setScanning(true); setScanSuccess(false); setScanSkipped(false); setScanFailed(false);
-    const skipScan = file.size > 20 * 1024 * 1024;
+    const isWord = isWordFile(file.name, file.type);
+    const skipScan = isWord || file.size > 20 * 1024 * 1024;
 
     // Check file limit first
     if (!data.file_url) {
@@ -25801,7 +25882,7 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
 
       // Run upload and AI scan in parallel
       const [uploadResult, scanResult] = await Promise.allSettled([
-        supabase.storage.from("expense-files").upload(path, file, { upsert:false, contentType:file.type }),
+        supabase.storage.from("expense-files").upload(path, file, { upsert:false, contentType:isWord ? wordType(file) : file.type }),
         (async () => {
           // Very large files are saved without the AI read (the scan request would be too big)
           if (skipScan) return { ok:false, tooLarge:true };
@@ -25812,7 +25893,7 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
             r.readAsDataURL(file);
           });
           const resp = await fetch(AI_SCAN_URL, {
-            method:"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhqa3lhbWVyb3F1ZmFvanVlcm5zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAwMDkzNTMsImV4cCI6MjA5NTU4NTM1M30.KhBFWGFqiVLtLBF7Y9nK2BjHqaGKR32E7ZOXUL_Rkmk"},
+            method:"POST", headers: await scanHeaders(),
             body: JSON.stringify({ fileBase64:base64, mimeType:file.type, scanType:"document" }),
           });
           return resp.json();
@@ -25842,7 +25923,7 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
       onChange({
         ...data,
         file_url:     urlData.publicUrl,
-        file_type:    file.type,
+        file_type:    isWord ? wordType(file) : file.type,
         name:         ai.name         || data.name         || file.name.replace(/\.[^/.]+$/,""),
         category:     ai.category     || data.category     || "",
         description:  ai.description  || data.description  || "",
@@ -25870,11 +25951,12 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
     const ext = file.name.split(".").pop();
     const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g,"_");
     const path = `${userId}/documents/${Date.now()}-${safeName}`;
-    const { error } = await supabase.storage.from("expense-files").upload(path, file, { upsert:false, contentType:file.type });
+    const type = isWordFile(file.name, file.type) ? wordType(file) : file.type;
+    const { error } = await supabase.storage.from("expense-files").upload(path, file, { upsert:false, contentType:type });
     if (error) { setUploadError("Upload failed — " + error.message); setUploading(false); return; }
     onUploaded && onUploaded(path);
     const { data: urlData } = supabase.storage.from("expense-files").getPublicUrl(path);
-    onChange({...data, file_url:urlData.publicUrl, file_type:file.type, name:data.name||file.name.replace(/\.[^/.]+$/,"")});
+    onChange({...data, file_url:urlData.publicUrl, file_type:type, name:data.name||file.name.replace(/\.[^/.]+$/,"")});
     setUploading(false);
     notifyStorageChanged();
   };
@@ -25915,7 +25997,7 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
         <label>File</label>
         {data.file_url ? (
           <div style={{display:"flex",alignItems:"center",gap:".65rem",padding:".65rem .9rem",background:"var(--sage-light)",border:"1px solid #B8D9CC",borderRadius:"var(--r-sm)"}}>
-            <span style={{fontSize:"1rem",opacity:.7}}>{data.file_type?.includes("pdf")?"PDF":"IMG"}</span>
+            <span style={{fontSize:"1rem",opacity:.7}}>{data.file_type?.includes("pdf")?"PDF":isWordFile(data.file_url, data.file_type)?"DOC":"IMG"}</span>
             <span style={{flex:1,fontSize:".82rem",fontWeight:600,color:"#2A7A5A"}}>
               {scanSuccess ? "File scanned and attached ✓" : "File attached ✓"}
             </span>
@@ -25936,7 +26018,7 @@ function DocumentForm({ data, onChange, userId, assets=[], projects=[], planData
         )}
         {uploading && <div style={{fontSize:".75rem",color:"var(--rust)",marginTop:".3rem",display:"flex",alignItems:"center",gap:".4rem"}}><span className="spinner" style={{width:12,height:12,borderWidth:2}}/>Uploading…</div>}
         {data.file_url && scanFailed && <div style={{fontSize:".74rem",color:"#8A6410",marginTop:".35rem",lineHeight:1.45}}>The file is attached, but the AI could not read it this time{scanWhy ? ` (${scanWhy})` : ""}. Fill in the details below, or remove the file and try again.</div>}
-        {data.file_url && scanSkipped && <div style={{fontSize:".74rem",color:"#6E665D",marginTop:".35rem",lineHeight:1.45}}>Saved. This file is too large for the AI read, so fill in the details below. For insurance, you can also scan just the declarations page.</div>}
+        {data.file_url && scanSkipped && <div style={{fontSize:".74rem",color:"#6E665D",marginTop:".35rem",lineHeight:1.45}}>{isWordFile(data.file_url, data.file_type) ? "Saved. The AI read does not take Word files, so fill in the details below. To have it read, upload a PDF copy." : <>Saved. This file is too large for the AI read, so fill in the details below. For insurance, you can also scan just the declarations page.</>}</div>}
       </div>
 
       {/* ── Form fields ── */}
@@ -26229,7 +26311,8 @@ function DocItem({ doc, assets, onEdit, onDelete, onView, fileTypeBadge, getExpi
   const expiryStatus = getExpiryStatus(doc.expiry_date);
   const linkedAsset = doc.asset_id ? assets.find(a=>a.id===doc.asset_id) : null;
   const isImage = doc.file_url && doc.file_url.match(/\.(jpg|jpeg|png|webp|heic)/i);
-  const badge = fileTypeBadge(doc.file_type);
+  const isWord = isWordFile(doc.file_url, doc.file_type);
+  const badge = fileTypeBadge(isWord ? "application/msword" : doc.file_type);
 
   return (
     <div className="doc-item">
@@ -26489,11 +26572,11 @@ function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId
       <div className="field s2">
         <label>Phone</label>
         <div style={{padding:".6rem",border:"1px solid var(--stone)",borderRadius:"var(--r-sm)",background:"var(--cream)",display:"flex",flexDirection:"column",gap:".4rem"}}>
-          <input type="text" list="cr-phone-labels" value={data.phone_label||""} onChange={e=>f("phone_label",e.target.value)} placeholder="Label (Office, Mobile…)" aria-label="Number label" maxLength={30}/>
           <div style={{display:"flex",gap:".5rem"}}>
             <input type="tel" value={data.phone||""} onChange={e=>f("phone",e.target.value)} onBlur={e=>f("phone",fmtPhone(e.target.value))} placeholder="(555) 000-0000" aria-label="Phone number" style={{flex:1,minWidth:0}}/>
             <input type="text" inputMode="numeric" value={data.phone_ext||""} onChange={e=>f("phone_ext",e.target.value.replace(/[^0-9]/g,"").slice(0,8))} placeholder="Ext." aria-label="Extension" style={{width:84,flexShrink:0}}/>
           </div>
+          <input type="text" list="cr-phone-labels" value={data.phone_label||""} onChange={e=>f("phone_label",e.target.value)} placeholder="Label, if you like (Office, Mobile…)" aria-label="Number label" maxLength={30}/>
         </div>
         {extras.map((p,i)=>(
           <div key={i} style={{marginTop:".35rem",padding:".6rem",border:"1px solid var(--stone)",borderRadius:"var(--r-sm)",background:"var(--cream)",display:"flex",flexDirection:"column",gap:".4rem"}}>
@@ -26515,8 +26598,8 @@ function ContractorForm({ data, onChange, homeTrades=[], homes=[], defaultHomeId
       <div className="field s2">
         <label>Email</label>
         <div style={{padding:".6rem",border:"1px solid var(--stone)",borderRadius:"var(--r-sm)",background:"var(--cream)",display:"flex",flexDirection:"column",gap:".4rem"}}>
-          <input type="text" list="cr-email-labels" value={data.email_label||""} onChange={e=>f("email_label",e.target.value)} placeholder="Label (Billing, Estimates…)" aria-label="Email label" maxLength={30}/>
           <input type="email" value={data.email||""} onChange={e=>f("email",e.target.value)} placeholder="name@company.com" aria-label="Email address"/>
+          <input type="text" list="cr-email-labels" value={data.email_label||""} onChange={e=>f("email_label",e.target.value)} placeholder="Label, if you like (Billing, Estimates…)" aria-label="Email label" maxLength={30}/>
         </div>
         {mails.map((m,i)=>(
           <div key={i} style={{marginTop:".35rem",padding:".6rem",border:"1px solid var(--stone)",borderRadius:"var(--r-sm)",background:"var(--cream)",display:"flex",flexDirection:"column",gap:".4rem"}}>
@@ -33345,11 +33428,33 @@ export default function App() {
     setLoadRetrying(true);
     try { await switchProperty(activePropertyId); } finally { setLoadRetrying(false); }
   };
+  // Onboarding just created the home. Everything on screen is read and saved by the active home's id, so it has to be
+  // set here: before v528 it stayed empty until a reload, setup looked lost, and new records were saved without a home.
+  const inspectionCard = <InspectionImportCard needsPlus={!planData.aiScan} onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/>;
+  const finishOnboarding = async ({ launchSetup, offerPlans } = {}) => {
+    const uid = session.user.id;
+    if (offerPlans) { try { localStorage.setItem(PLAN_CARD_KEY(uid), "1"); } catch { /* storage unavailable */ } }
+    const [p, t] = await Promise.all([
+      supabase.from("profiles").select("*").eq("user_id", uid).order("created_at", { ascending: true }).limit(1),
+      supabase.from("tasks").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+    ]);
+    const home = p.data?.[0];
+    if (home) {
+      setAllProfiles(list => list.some(x => x.id === home.id) ? list.map(x => x.id === home.id ? { ...x, ...home } : x) : [home, ...list]);
+      setActivePropertyId(home.id, uid);
+      setProfile(home);
+    }
+    if (t.data) setTasks(t.data);
+    // Navigate to My Home and auto-open the setup wizard if requested
+    if (launchSetup) { setTab("profile"); setAutoOpenSetup(true); }
+  };
+
   const switchProperty = async (propertyId) => {
     const uid = session.user.id;
     setActivePropertyId(propertyId, uid);
     const newProfile = allProfiles.find(p => p.id === propertyId);
-    if (newProfile) setProfile(newProfile);
+    // Refreshing the home already on screen keeps its newest details; the copy in the list can be a moment behind.
+    if (newProfile && newProfile.id !== profile?.id) setProfile(newProfile);
     setDataLoading(true);
 
     // Everything is read by property: what each person may see is decided by the database,
@@ -33433,7 +33538,7 @@ export default function App() {
           <style>{CSS}</style>
           <LandingPage
             onSignIn={() => openAuth("login")}
-            onSignUp={() => openAuth("signup")}
+            onSignUp={(plan) => { rememberPlanPick(plan); openAuth("signup"); }}
           />
           <Toasts toasts={toasts} dismiss={dismissToast} />
         </>
@@ -33456,17 +33561,7 @@ export default function App() {
         <OnboardingWizard
           session={session}
           onCheckout={startCheckout}
-          onComplete={async ({ launchSetup } = {}) => {
-            const uid = session.user.id;
-            const [p, t] = await Promise.all([
-              supabase.from("profiles").select("*").eq("user_id", uid).limit(1),
-              supabase.from("tasks").select("*").eq("user_id", uid).order("created_at", {ascending:false}),
-            ]);
-            if(p.data && p.data.length > 0) setProfile(p.data[0]);
-            if(t.data) setTasks(t.data);
-            // Navigate to My Home and auto-open the setup wizard if requested
-            if (launchSetup) { setTab("profile"); setAutoOpenSetup(true); }
-          }}
+          onComplete={finishOnboarding}
         />
         <Toasts toasts={toasts} dismiss={dismissToast} />
       </>
@@ -33492,16 +33587,7 @@ export default function App() {
         <OnboardingWizard
           session={session}
           onCheckout={startCheckout}
-          onComplete={async ({ launchSetup } = {}) => {
-            const uid = session.user.id;
-            const [p, t] = await Promise.all([
-              supabase.from("profiles").select("*").eq("user_id", uid).limit(1),
-              supabase.from("tasks").select("*").eq("user_id", uid).order("created_at", {ascending:false}),
-            ]);
-            if(p.data && p.data.length > 0) setProfile(p.data[0]);
-            if(t.data) setTasks(t.data);
-            if (launchSetup) { setTab("profile"); setAutoOpenSetup(true); }
-          }}
+          onComplete={finishOnboarding}
         />
         <Toasts toasts={toasts} dismiss={dismissToast} />
       </>
@@ -33717,7 +33803,7 @@ export default function App() {
             <>
               <LoadErrorBar what={loadErr} onRetry={retryLoad} busy={loadRetrying}/>
               {/* Always-mounted tabs — display:none preserves React state (modal open, form data) when switching tabs */}
-              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} onAdd={()=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><InspectionImportCard onOpen={()=>setInspOpen(true)} imported={warranties.some(w=>/Added from a home inspection report/.test(w.notes||"")) || tasks.some(t=>/From the home inspection report/.test(t.notes||""))}/><Dashboard onQuickAdd={onQuickAdd} key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/></div>
+              <div style={{display:tab==="dashboard"?"block":"none"}}><EstimatorProjectCard isOwner={accessLevel==="owner"} onAdd={(p)=>{setPendingNewProject(p);setTab("expenses");}}/><WarrantyStartCard isOwner={accessLevel==="owner"} hasWarranty={warranties.some(w=>!!w.expiry_date)} renter={profile?.occupancy==="renter"} userId={uid} warranties={warranties} onAdd={(prefill)=>{setTab("warranties");setTimeout(()=>setPendingWarrantyTracker(prefill||true),150);}}/><ForecastImportCard warranties={warranties} setWarranties={setWarranties} userId={uid} propertyId={activePropertyId} toast={toast}/><PlanWelcomeCard started={tasks.length + warranties.length > 0} userId={uid} plan={planData.plan} isOwner={accessLevel==="owner"} onSeePlans={()=>setShowUpgrade(profile?.home_setup_complete && profile?.occupancy!=="renter" ? "post-setup" : true)}/>{planData.aiScan && inspectionCard}<Dashboard onQuickAdd={onQuickAdd} key={activePropertyId} tasks={tasks} setTasks={setTasks} warranties={warranties} expenses={expenses} profile={profile} onNavigate={setTab} greeting={greeting} username={username} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} userId={uid} onLaunchSetup={()=>{setTab("profile");setAutoOpenSetup(true);}} projects={projects} contractors={contractors} people={people} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onViewAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}} onOpenWarranties={()=>{setShowDocs(false);setShowContractors(false);setShowWarrantyModule(true);}} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}}/>{!planData.aiScan && inspectionCard}</div>
               <div style={{display:tab==="tasks"?"block":"none"}}><Tasks openNewSignal={quickAdd.task} key={activePropertyId} tasks={tasks} setTasks={setTasks} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} warranties={warranties} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} setAssets={setWarranties} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} people={people} pendingSelectedTask={pendingSelectedTask} onClearPendingSelectedTask={()=>setPendingSelectedTask(null)} pendingListTask={pendingListTask} onClearPendingListTask={()=>setPendingListTask(null)} onListTaskSaved={async (itemId,taskId)=>{ const ok = await plistMarkMoved(itemId,"task",taskId); if(!ok) toast("Task created, but the item is still on your list. Remove it there.","error"); setPlistVersion(v=>v+1); }} onListTaskClosed={()=>setTab("expenses")} onOpenAsset={(id)=>{setPendingSelectedAsset(id);setTab("warranties");}}/></div>
               <div style={{display:tab==="warranties"?"block":"none"}}><Assets openNewSignal={quickAdd.asset} key={activePropertyId} warranties={warranties} setWarranties={setWarranties} toast={toast} userId={uid} propertyId={activePropertyId} profile={profile} serviceLogs={serviceLogs} setServiceLogs={setServiceLogs} setExpenses={setExpenses} tasks={tasks} setTasks={setTasks} planData={planData} onUpgrade={()=>setShowUpgrade(true)} onNavigate={setTab} contractors={contractors} people={people} pendingEditId={pendingAssetEdit} onClearPendingEdit={()=>setPendingAssetEdit(null)} pendingWarrantyTracker={pendingWarrantyTracker} onClearPendingWarranty={()=>setPendingWarrantyTracker(false)} pendingSelectedAsset={pendingSelectedAsset} onClearPendingSelected={()=>setPendingSelectedAsset(null)} showWarrantyModule={showWarrantyModule} setShowWarrantyModule={setShowWarrantyModule} pendingNewAsset={pendingNewAsset} onClearPendingNewAsset={()=>setPendingNewAsset(null)} resetSignal={assetsResetSignal} assessments={assessments} onAssessed={(row)=>setAssessments(prev=>[row,...prev.filter(r=>r.id!==row.id)])}/></div>
               <div style={{display:tab==="expenses"?"block":"none"}}><Expenses openNewSignal={quickAdd.expense} key={activePropertyId} listRefresh={plistVersion} onOpenTask={(id)=>{setPendingSelectedTask(id);setTab("tasks");}} onMakeTaskFromList={(item)=>{ setPendingListTask({ _listItemId: item.id, title: item.title, notes: item.details || "", due_date: plistDueDate(item.target_date), status: "Scheduled", priority: "Medium", category: "" }); setTab("tasks"); }} pendingNewProject={pendingNewProject} onClearPendingNewProject={()=>setPendingNewProject(null)} expenses={expenses} setExpenses={setExpenses} toast={toast} userId={uid} propertyId={activePropertyId} serviceLogs={serviceLogs} planData={planData} onUpgrade={()=>setShowUpgrade(true)} contractors={contractors} projects={projects} setProjects={setProjects} warranties={warranties} tasks={tasks} onNavigate={setTab} onOpenAsset={(id)=>{setPendingAssetEdit(id);setTab("warranties");}} homeValue={Number(profile?.zestimate)||0} propertyAddress={profile?.address||""} pendingSelectedExpense={pendingSelectedExpense} onClearPendingSelectedExpense={()=>setPendingSelectedExpense(null)} profile={profile} onOpenInsurance={()=>{setShowWarrantyModule(false);setTab("profile");window.dispatchEvent(new CustomEvent("sw:open-insurance"));}} fcReady={fcInfo.ready} fcFailed={fcInfo.failed || []} fcRows={fcInfo.rows} fcOverrides={fcInfo.overrides || {}} onFixedCostsChanged={runFixedPosting} allProfiles={allProfiles}/></div>
@@ -35235,7 +35321,7 @@ function AgentSetupPage() {
     try {
       const res = await fetch("https://hjkyameroqufaojuerns.supabase.co/functions/v1/send-gift-email", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhqa3lhbWVyb3F1ZmFvanVlcm5zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAwMDkzNTMsImV4cCI6MjA5NTU4NTM1M30.KhBFWGFqiVLtLBF7Y9nK2BjHqaGKR32E7ZOXUL_Rkmk" },
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + ((await supabase.auth.getSession()).data?.session?.access_token || ANON_KEY) },
         body: JSON.stringify({ agent_token: token, client_name: emailForm.client_name.trim(), client_email: emailForm.client_email.trim() }),
       });
       const d = await res.json();
@@ -37399,7 +37485,7 @@ function LPPlanTiles({ plans = [], maxWidth }) {
                 </div>
               ))}
             </div>
-            <a href="/?action=signup" style={{display:"block",textAlign:"center",background:p.popular?"#C16140":"transparent",color:p.popular?"#fff":"#234A3D",border:p.popular?"2px solid #C16140":"1.5px solid #234A3D",textDecoration:"none",padding:".62rem 1rem",borderRadius:9,fontWeight:700,fontSize:".85rem"}}>{p.cta}</a>
+            <a href={signupHref(p.plan)} style={{display:"block",textAlign:"center",background:p.popular?"#C16140":"transparent",color:p.popular?"#fff":"#234A3D",border:p.popular?"2px solid #C16140":"1.5px solid #234A3D",textDecoration:"none",padding:".62rem 1rem",borderRadius:9,fontWeight:700,fontSize:".85rem"}}>{p.cta}</a>
           </LPCard>
         ))}
       </div>
@@ -38067,14 +38153,14 @@ const IR_ERRORS = {
 const irDue = days => localISO(new Date(Date.now() + days * 86400000));
 const irNice = iso => { try { return new Date(iso + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); } catch { return iso; } };
 
-function InspectionImportCard({ onOpen, imported = false }) {
+function InspectionImportCard({ onOpen, imported = false, needsPlus = false }) {
   const [hidden, setHidden] = useState(() => { try { return localStorage.getItem("sw_insp_card_off") === "1"; } catch { return false; } });
   if (hidden || imported) return null;
   const hide = () => { try { localStorage.setItem("sw_insp_card_off", "1"); } catch { /* ignore */ } setHidden(true); };
   return (
     <div style={{margin:"0 0 1rem",background:"var(--white)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:"1rem"}}>
-      <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",marginBottom:".35rem"}}>Just had a home inspection?</div>
-      <div style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,marginBottom:".8rem"}}>Upload the report. Steadwell turns it into equipment to track and tasks to work through, and you check everything before it is added.</div>
+      <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",marginBottom:".35rem"}}>Just had a home inspection?{needsPlus && <span style={{marginLeft:".5rem",fontFamily:"'Hanken Grotesk',sans-serif",fontSize:".68rem",fontWeight:700,color:"#C16140",background:"#F8E8E1",padding:"2px 9px",borderRadius:20,verticalAlign:"middle"}}>Plus</span>}</div>
+      <div style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,marginBottom:".8rem"}}>Upload the report. Steadwell turns it into equipment to track and tasks to work through, and you check everything before it is added.{needsPlus ? " Included with Plus and Pro." : ""}</div>
       <div style={{display:"flex",gap:".6rem",flexWrap:"wrap"}}>
         <button type="button" onClick={onOpen} style={{background:"#234A3D",color:"#fff",border:"none",borderRadius:10,padding:".7rem 1.1rem",fontWeight:700,fontSize:".86rem",cursor:"pointer",fontFamily:"inherit"}}>Import inspection report</button>
         <button type="button" onClick={hide} style={{background:"none",border:"none",color:"#7A7370",fontSize:".84rem",cursor:"pointer",padding:".7rem .4rem",fontFamily:"inherit"}}>Not now</button>
@@ -40675,7 +40761,7 @@ function WarrantyTrackerPage() {
               <a href="#how-it-works" style={{display:"inline-flex",alignItems:"center",color:"rgba(244,237,223,.78)",textDecoration:"none",fontWeight:600,fontSize:".92rem"}}>See how it works</a>
             </div>
           </div>
-          <div style={{display:"flex",justifyContent:"center"}}><WarrantyListMock/></div>
+          <div style={{display:"flex",justifyContent:"center",minWidth:0}}><WarrantyCheck/></div>
         </div>
       </section>
 
@@ -40689,6 +40775,7 @@ function WarrantyTrackerPage() {
             <div style={{fontSize:".75rem",fontWeight:700,color:"#C16140",marginBottom:6}}>The short answer</div>
             <p style={{fontSize:"1.02rem",color:"#3D3732",lineHeight:1.7,margin:0}}>A warranty tracker stores each item's purchase date, warranty length and documents, then tells you what is covered, what is about to expire and what has already lapsed. Steadwell does that for free, emails you 30 and 7 days before a warranty ends, and checks each item against federal safety recalls.</p>
           </div>
+          <div style={{display:"flex",justifyContent:"center",marginTop:"clamp(32px,5vw,48px)"}}><WarrantyListMock/></div>
         </LPSection>
 
         <LPSection alt>
@@ -40795,7 +40882,7 @@ function WarrantyTrackerPage() {
                 <div style={{fontSize:"1.4rem",fontWeight:700,marginBottom:2}}>{p.price}<span style={{fontSize:".75rem",fontWeight:500}}>{p.period}</span></div>
                 <div aria-hidden={p.annual ? undefined : "true"} style={{fontSize:".78rem",color:"#7A7370",marginBottom:6,minHeight:16,visibility:p.annual?"visible":"hidden"}}>{p.annual || "\u00A0"}</div>
                 <div style={{fontSize:".82rem",color:"#7A7370",flex:1,marginBottom:16}}>{p.desc}</div>
-                <a href="/?action=signup" style={{display:"block",textAlign:"center",background:p.popular?"#C16140":"transparent",color:p.popular?"#fff":"#234A3D",border:p.popular?"none":"1.5px solid #234A3D",textDecoration:"none",padding:".6rem 1rem",borderRadius:9,fontWeight:700,fontSize:".85rem"}}>{p.cta}</a>
+                <a href={signupHref(p.plan)} style={{display:"block",textAlign:"center",background:p.popular?"#C16140":"transparent",color:p.popular?"#fff":"#234A3D",border:p.popular?"none":"1.5px solid #234A3D",textDecoration:"none",padding:".6rem 1rem",borderRadius:9,fontWeight:700,fontSize:".85rem"}}>{p.cta}</a>
               </LPCard>
             ))}
           </LPGrid>
@@ -41387,12 +41474,128 @@ function hasWarrantyIntent() {
     return true;
   } catch { return false; }
 }
+// The free warranty check on the warranty page. What the visitor typed stays in this browser (never sent anywhere) so that,
+// after sign-up, the dashboard can offer to save that same item with everything filled in.
+const WARR_DRAFT_KEY = "sw_warranty_draft";
+const WARR_DRAFT_TTL = 30 * 86400000;
+const isoOk = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) && !Number.isNaN(Date.parse(s + "T00:00:00Z"));
+const isoDays = (from, to) => Math.round((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86400000);
+function saveWarrantyDraft(d) { try { localStorage.setItem(WARR_DRAFT_KEY, JSON.stringify({ v: 1, t: Date.now(), ...d })); } catch { /* storage unavailable: sign-up still works, the item is just not carried */ } }
+function clearWarrantyDraft() { try { localStorage.removeItem(WARR_DRAFT_KEY); } catch { /* ignore */ } }
+function loadWarrantyDraft() {
+  try {
+    const raw = localStorage.getItem(WARR_DRAFT_KEY);
+    if (!raw) return null;
+    const r = JSON.parse(raw);
+    const fresh = r && r.v === 1 && Date.now() - r.t >= 0 && Date.now() - r.t <= WARR_DRAFT_TTL;
+    if (!fresh || !isoOk(r.purchase_date) || !isoOk(r.expiry_date) || r.expiry_date < localISO()) { clearWarrantyDraft(); return null; }
+    return { item: typeof r.item === "string" ? r.item.trim().slice(0, 80) : "", purchase_date: r.purchase_date, expiry_date: r.expiry_date, length: typeof r.length === "string" ? r.length : "" };
+  } catch { clearWarrantyDraft(); return null; }
+}
+const WC_MIN = "1990-01-01";
+function WarrantyCheck() {
+  const [item, setItem] = useState("");
+  const [bought, setBought] = useState("");
+  const [len, setLen] = useState("");
+  const started = useRef(false);
+  const lastSent = useRef("");
+  // Read after the first paint: the pre-rendered page has no browser storage, clock or address bar.
+  const [today, setToday] = useState("");
+  useEffect(() => {
+    setToday(localISO());
+    const d = loadWarrantyDraft();
+    if (d && WL_OPTIONS.some(o => o.key === d.length)) { setItem(d.item); setBought(d.purchase_date); setLen(d.length); }
+    try { if (window.location.hash === "#check") setTimeout(() => { const el = document.getElementById("check"); if (el) el.scrollIntoView({ block: "center" }); }, 60); } catch { /* no window while pre-rendering */ }
+  }, []);
+
+  const opt = WL_OPTIONS.find(o => o.key === len);
+  const dateBad = bought && today ? (!isoOk(bought) || bought < WC_MIN ? "Check the year in the purchase date." : bought > today ? "The purchase date is in the future." : "") : "";
+  const end = today && opt && bought && !dateBad ? opt.calc(bought) : "";
+  const left = end ? isoDays(today, end) : null;
+  const state = left === null ? "" : left < 0 ? "over" : left <= 30 ? "soon" : "ok";
+  const name = item.trim();
+
+  useEffect(() => {
+    if (!end) return;
+    if (state === "over") clearWarrantyDraft();
+    else saveWarrantyDraft({ item: name, purchase_date: bought, expiry_date: end, length: len });
+    const key = len + state;
+    if (lastSent.current !== key) { lastSent.current = key; trackEvent("warranty_check_result", { length: len, state }); }
+  }, [end, state, name, bought, len]);
+
+  const touch = () => { if (!started.current) { started.current = true; trackEvent("warranty_check_start"); } };
+  const days = n => n + (n === 1 ? " day" : " days");
+  const tone = state === "over" ? "#B0432B" : state === "soon" ? "#96690F" : "#2E7050";
+  const used = end ? Math.min(100, Math.max(0, 100 * isoDays(bought, today) / Math.max(1, isoDays(bought, end)))) : 0;
+  const label = { display: "block", fontSize: ".8rem", fontWeight: 700, color: "#4A443D", margin: "0 0 6px" };
+  const input = { boxSizing: "border-box", width: "100%", minWidth: 0, border: "1.5px solid #D9CFBB", borderRadius: 10, padding: ".7rem .8rem", fontSize: "1rem", fontFamily: "inherit", color: "#2A2723", background: "#fff", minHeight: 46 };
+  return (
+    <section id="check" aria-labelledby="wc-title" style={{boxSizing:"border-box",width:"100%",maxWidth:460,background:"#FBF7EE",borderRadius:18,padding:"clamp(18px,4vw,26px)",boxShadow:MOCK_SHADOW,color:"#2A2723",scrollMarginTop:90}}>
+      <h2 id="wc-title" style={{fontFamily:"'Fraunces',serif",fontWeight:500,fontSize:"1.4rem",color:"#234A3D",margin:"0 0 4px",lineHeight:1.2}}>Is it still under warranty?</h2>
+      <p style={{fontSize:".88rem",color:"#6E665D",lineHeight:1.5,margin:"0 0 16px"}}>See the days left in a few seconds. No account needed.</p>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,165px),1fr))",gap:12,marginBottom:14}}>
+        <div style={{minWidth:0}}>
+          <label htmlFor="wc-item" style={label}>What is it?</label>
+          <input id="wc-item" type="text" value={item} maxLength={80} autoComplete="off" placeholder="Refrigerator" onChange={e => { touch(); setItem(e.target.value); }} style={input}/>
+        </div>
+        <div style={{minWidth:0}}>
+          <label htmlFor="wc-date" style={label}>When did you buy it?</label>
+          <input id="wc-date" type="date" value={bought} min={WC_MIN} max={today || undefined} aria-invalid={!!dateBad} aria-describedby={dateBad ? "wc-date-msg" : undefined} onChange={e => { touch(); setBought(e.target.value); }} style={input}/>
+        </div>
+      </div>
+      {dateBad && <div id="wc-date-msg" role="alert" style={{fontSize:".82rem",color:"#B0432B",fontWeight:600,margin:"-4px 0 12px"}}>{dateBad}</div>}
+      <div id="wc-len" style={label}>How long is the warranty?</div>
+      <div role="group" aria-labelledby="wc-len" style={{display:"flex",flexWrap:"wrap",gap:8}}>
+        {WL_OPTIONS.map(o => (
+          <button key={o.key} type="button" aria-pressed={len === o.key} onClick={() => { touch(); setLen(o.key); }}
+            style={{border:"1.5px solid " + (len === o.key ? "#234A3D" : "#D9CFBB"),background:len === o.key ? "#234A3D" : "#fff",color:len === o.key ? "#F4EDDF" : "#2A2723",borderRadius:999,padding:".55rem .95rem",minHeight:42,fontWeight:600,fontSize:".88rem",cursor:"pointer",fontFamily:"inherit"}}>{o.label}</button>
+        ))}
+      </div>
+      <p style={{fontSize:".78rem",color:"#6E665D",lineHeight:1.5,margin:"8px 0 0"}}>Not sure? It is on the receipt or in the manual. <a href="/blog/how-to-look-up-appliance-warranty" style={{color:"#A94F31",fontWeight:600}}>How to look it up</a></p>
+
+      <div aria-live="polite">
+        {end && (
+          <div style={{marginTop:16,paddingTop:16,borderTop:"1px solid #E6DECF"}}>
+            <div style={{fontSize:".85rem",color:"#4A443D",overflowWrap:"anywhere"}}>{name || "Your item"}</div>
+            <div style={{fontFamily:"'Fraunces',serif",fontWeight:600,fontSize:"1.75rem",lineHeight:1.15,color:tone,margin:"2px 0 4px"}}>{state === "over" ? "Ended " + days(-left) + " ago" : left === 0 ? "Ends today" : days(left) + " left"}</div>
+            <div style={{fontSize:".88rem",color:"#4A443D"}}>{state === "over" ? "It ended " : "Covered until "}{sfDate(end)}.</div>
+            {state !== "over" && <div aria-hidden="true" style={{height:8,borderRadius:4,background:"#EFE7D7",overflow:"hidden",margin:"12px 0 0"}}><div style={{height:"100%",width:used + "%",background:tone,borderRadius:4}}/></div>}
+            <p style={{fontSize:".88rem",color:"#4A443D",lineHeight:1.55,margin:"12px 0 14px"}}>
+              {state === "over" ? "Check the paperwork before you pay for a repair. Some parts are covered for longer, and a store plan may still apply."
+                : left > 30 ? "Save it free and we will email you on " + sfDate(wlAddDays(end, -30)) + " and " + sfDate(wlAddDays(end, -7)) + ", while there is still time to file a claim."
+                : left > 7 ? "It ends soon. Save it free and we will email you on " + sfDate(wlAddDays(end, -7)) + ". If anything is acting up, file the claim now."
+                : "It ends very soon. If anything is acting up, contact the manufacturer or store now."}
+            </p>
+            <a href="/?action=signup" onClick={() => trackEvent("warranty_check_cta_click", { length: len, state })} style={{display:"block",textAlign:"center",background:"#C16140",color:"#fff",textDecoration:"none",padding:".85rem 1.2rem",borderRadius:12,fontWeight:700,fontSize:".95rem"}}>{state === "over" ? "Track your other warranties free" : "Save this warranty free"} <span aria-hidden="true">→</span></a>
+            <p style={{fontSize:".75rem",color:"#6E665D",lineHeight:1.5,margin:"10px 0 0"}}>Counted from the dates you entered. The manufacturer has the final say on coverage. What you type stays in this browser unless you save it to an account.</p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
 const WARR_CARD_OFF_KEY = "sw_warranty_card_off_";
-function WarrantyStartCard({ isOwner, hasWarranty, renter, userId, onAdd }) {
+function WarrantyStartCard({ isOwner, hasWarranty, renter, userId, warranties, onAdd }) {
+  const [draft, setDraft] = useState(() => loadWarrantyDraft());
+  // Once the item is in the account, the copy kept in the browser has done its job.
+  const draftSaved = !!draft && (warranties || []).some(w => String(w.expiry_date || "").slice(0, 10) === draft.expiry_date && (String(w.purchase_date || "").slice(0, 10) === draft.purchase_date || (draft.item && String(w.item || "").trim().toLowerCase() === draft.item.toLowerCase())));
+  useEffect(() => { if (draftSaved) { clearWarrantyDraft(); setDraft(null); } }, [draftSaved]);
   const offKey = WARR_CARD_OFF_KEY + (userId || "");
   const [intent, setIntent] = useState(() => hasWarrantyIntent());
   const [off, setOff] = useState(() => { try { return !!localStorage.getItem(offKey); } catch { return false; } });
   useEffect(() => { if (hasWarranty && intent) { clearWarrantyIntent(); setIntent(false); } }, [hasWarranty, intent]);
+  if (isOwner && draft && !draftSaved) {
+    return (
+      <div style={{margin:"0 0 1rem",background:"var(--white)",border:"1.5px solid var(--stone)",borderRadius:"var(--r-sm)",padding:"1rem"}}>
+        <div style={{fontFamily:"'Fraunces',serif",fontSize:"1.05rem",fontWeight:500,color:"var(--dark)",marginBottom:".35rem",overflowWrap:"anywhere"}}>Save your {draft.item ? "“" + draft.item + "”" : ""} warranty</div>
+        <div style={{fontSize:".84rem",color:"#7A7370",lineHeight:1.55,marginBottom:".85rem"}}>You checked it on our warranty page. It is covered until {sfDate(draft.expiry_date)}. Look it over, save it, and we will email you before it ends.</div>
+        <div style={{display:"flex",gap:".6rem",flexWrap:"wrap"}}>
+          <button type="button" onClick={() => { clearWarrantyIntent(); trackEvent("warranty_check_import"); onAdd({ item: draft.item, purchase_date: draft.purchase_date, expiry_date: draft.expiry_date }); }} style={{background:"#234A3D",color:"#fff",border:"none",borderRadius:10,padding:".7rem 1.1rem",fontWeight:700,fontSize:".86rem",cursor:"pointer",fontFamily:"inherit"}}>Review and save</button>
+          <button type="button" onClick={() => { clearWarrantyDraft(); setDraft(null); }} style={{background:"none",border:"none",color:"#7A7370",fontSize:".84rem",cursor:"pointer",padding:".7rem .4rem",fontFamily:"inherit"}}>No thanks</button>
+        </div>
+      </div>
+    );
+  }
   // Shown to someone who came from the warranty page, and to every renter (who skips the home setup) until they add an item.
   if (!isOwner || hasWarranty || off || !(intent || renter)) return null;
   const dismiss = () => { clearWarrantyIntent(); try { localStorage.setItem(offKey, "1"); } catch { /* ignore */ } setIntent(false); setOff(true); };
@@ -43814,19 +44017,28 @@ const BLOG_FREE_TOOL = {
     cta: "Try the estimator",
     slugs: ["diy-vs-hire-pro-home-repair","prepare-home-for-sale-maintenance-checklist"],
   },
+  warranty: {
+    href: "/warranty-tracker#check",
+    title: "Know when you bought it? See the days left",
+    text: "Enter the purchase date and the warranty length to see when coverage ends. Free, no account needed.",
+    cta: "Check my warranty",
+    slugs: ["how-to-look-up-appliance-warranty","whirlpool-warranty-check"],
+  },
 };
 // Posts that show the free tool right after the quick answer instead of at the end, with wording that fits what the reader just looked up.
 const BLOG_FREE_TOOL_TOP = {
+  "how-to-look-up-appliance-warranty": {},
+  "whirlpool-warranty-check": {},
   "how-to-find-age-of-house": {
     title: "Know the age? See what may need replacing next",
     text: "Set the ages of your roof, heating and cooling, water heater and appliances to see what may come due in the next 5 years and about what it costs. Free, no account needed.",
   },
 };
-// Splits a post body after its opening quick-answer box. Returns null when the post has no such box, so the tool stays at the end.
+// Splits a post body after its opening quick-answer box, or before the first heading when the post opens with plain paragraphs.
 function splitAfterQuickAnswer(html) {
-  const end = "</blockquote>";
-  const at = /^\s*<blockquote/.test(html || "") ? html.indexOf(end) : -1;
-  return at < 0 ? null : [html.slice(0, at + end.length), html.slice(at + end.length)];
+  const end = "</blockquote>", h = html || "";
+  const at = /^\s*<blockquote/.test(h) ? h.indexOf(end) + end.length : h.search(/<h2[\s>]/);
+  return at <= 0 ? null : [h.slice(0, at), h.slice(at)];
 }
 function FreeToolCallout({ slug, top = false }) {
   const key = Object.keys(BLOG_FREE_TOOL).find(k => BLOG_FREE_TOOL[k].slugs.includes(slug));
@@ -44367,13 +44579,15 @@ function computeHealthScore(tasks, warranties, profile, serviceLogs=[], recalls=
     docScore     * 0.15
   );
 
-  const grade = score >= 90 ? "Excellent" : score >= 75 ? "Good" : score >= 60 ? "Fair" : "At risk";
-  const color = score >= 90 ? "#2A9D6A" : score >= 75 ? "#234A3D" : score >= 60 ? "#B8861E" : "#C16140";
+  const pending = (tasks || []).length === 0 && (warranties || []).length === 0;   // nothing tracked yet, so there is nothing to grade
+  const grade = pending ? "Not scored yet" : score >= 90 ? "Excellent" : score >= 75 ? "Good" : score >= 60 ? "Fair" : "At risk";
+  const color = pending ? "#8A8178" : score >= 90 ? "#2A9D6A" : score >= 75 ? "#234A3D" : score >= 60 ? "#B8861E" : "#C16140";
 
   return {
     score,
     grade,
     color,
+    pending,
     factors: [
       { label: "Assets",        val: Math.round(assetScore),    color: assetScore >= 75 ? "#2A9D6A" : "#B8861E" },
       { label: "Tasks",         val: Math.round(taskScore),     color: taskScore >= 75 ? "#2A9D6A" : "#C16140" },
@@ -44459,10 +44673,10 @@ function HealthScoreWidget({ tasks, warranties, profile, planData, onUpgrade, se
   // re-hitting the CPSC endpoint -- keeps the score consistent with what
   // the Assets tab shows for the same assets.
   const { recalls } = useRecallAlerts(warranties);
-  const { score, grade, color, factors } = computeHealthScore(tasks, warranties, profile, serviceLogs, recalls);
+  const { score, grade, color, factors, pending } = computeHealthScore(tasks, warranties, profile, serviceLogs, recalls);
   const locked = !planData.healthScore;
   const r = 28, C = 2 * Math.PI * r;
-  const dash = (score / 100) * C;
+  const dash = pending ? 0 : (score / 100) * C;
 
   // Contextual summary — what's the most actionable insight right now
   const overdue   = countableTasks(tasks).filter(t => isTaskOverdue(t)).length;
@@ -44489,11 +44703,11 @@ function HealthScoreWidget({ tasks, warranties, profile, planData, onUpgrade, se
           <div style={{position:"relative",width:72,height:72}}>
             <svg width="72" height="72" viewBox="0 0 72 72" style={{transform:"rotate(-90deg)",display:"block"}}>
               <circle cx="36" cy="36" r={r} fill="none" stroke="#E8E2D9" strokeWidth="8"/>
-              <circle cx="36" cy="36" r={r} fill="none" stroke={color} strokeWidth="8"
+              <circle cx="36" cy="36" r={r} fill="none" stroke={pending ? "none" : color} strokeWidth="8"
                 strokeDasharray={`${dash} ${C}`} strokeLinecap="round"/>
             </svg>
             <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
-              <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.4rem",fontWeight:700,color:"var(--dark)",lineHeight:1}}>{score}</span>
+              <span style={{fontFamily:"'Fraunces',serif",fontSize:"1.4rem",fontWeight:700,color:"var(--dark)",lineHeight:1}}>{pending ? "–" : score}</span>
             </div>
           </div>
           <span style={{fontSize:".65rem",color:color,fontWeight:600,textTransform:"uppercase",letterSpacing:".04em"}}>{grade}</span>
